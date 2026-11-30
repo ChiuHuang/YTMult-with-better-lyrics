@@ -27,6 +27,7 @@
   `Open / pending`: only what is genuinely not done.
 
 Current:
+- `[DONE] ses_taptic_curve | Taptic defaults on with Music Haptics, explicit off preserved; one continuous event per chunk with interpolated gain. Sing logs preparation-only and waiting states; device verification pending.`
 - `[DONE] ses_sing_sync | connected MDX playback to the original player's clock and mute; Taptic uses amplitude-driven motor events | next: verify Sing and Taptic on device with paired capture`
 - `[DONE] ses_luna_deploy | deployed 2df5d00 to the lyrics container; HTTPS and both Luna API modes verified`
 - `[DONE] ses_luna_20261127 | Ciallo GPT-6 Luna preferred for new retitle and lyrics translation requests; configure a fresh key on the deployed server`

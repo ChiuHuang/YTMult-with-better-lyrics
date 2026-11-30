@@ -100,6 +100,7 @@ static BOOL YTMU(NSString *key) {
         return [dict[key] boolValue];
     }
     if ([key isEqualToString:@"musicHaptics"]) return YES;
+    if ([key isEqualToString:@"tapticSpeaker"]) return YES;
     // Our CoreHaptics fallback is ON until the user turns it off so the
     // system's own Music Haptics (iOS 18) can be tested as the only source.
     if ([key isEqualToString:@"musicHapticsFallback"]) return YES;
@@ -1121,19 +1122,36 @@ static dispatch_queue_t YTMUTapticConvertQueue(void) {
         NSError *rerr = nil;
         AVAudioFile *file = [[AVAudioFile alloc] initForReading:url error:&rerr];
         NSMutableArray *events = [NSMutableArray array];
+        NSMutableArray *curves = [NSMutableArray array];
         if (file && file.length > 0 && file.length <= 11*24000 && file.processingFormat.sampleRate == 24000) {
             AVAudioPCMBuffer *buf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:file.processingFormat frameCapacity:(AVAudioFrameCount)file.length];
             if ([file readIntoBuffer:buf error:&rerr] && buf.floatChannelData) {
                 const float *pcm = buf.floatChannelData[0];
-                for (NSUInteger i=0; i<buf.frameLength; i+=2400) {
-                    NSUInteger n = MIN((NSUInteger)2400, buf.frameLength-i);
+                // One sustained motor event. Interpolate the gain instead of
+                // retriggering the motor for every RMS measurement.
+                if (buf.frameLength) [events addObject:[[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous parameters:@[[[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:1.f]] relativeTime:0 duration:buf.frameLength/24000.]];
+                float level = 0;
+                NSMutableArray *points = [NSMutableArray array];
+                double base = 0;
+                for (NSUInteger i=0; i<buf.frameLength; i+=960) {
+                    NSUInteger n = MIN((NSUInteger)960, buf.frameLength-i);
                     double sum = 0; for (NSUInteger j=0; j<n; ++j) sum += pcm[i+j]*pcm[i+j];
-                    float level = (float)fmin(1., 2.5*sqrt(sum/n));
-                    [events addObject:[[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous parameters:@[[[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:level]] relativeTime:i/24000. duration:n/24000.]];
+                    float target = (float)fmin(1., 2.5*sqrt(sum/n));
+                    if (!i) level = target;
+                    if (!points.count) {
+                        base = i/24000.;
+                        [points addObject:[[CHHapticParameterCurveControlPoint alloc] initWithRelativeTime:0 value:level]];
+                    }
+                    level += (target-level)*(target>level ? 0.72f : 0.40f);
+                    [points addObject:[[CHHapticParameterCurveControlPoint alloc] initWithRelativeTime:(i+n)/24000.-base value:level]];
+                    if (points.count == 16 || i+n == buf.frameLength) {
+                        [curves addObject:[[CHHapticParameterCurve alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl controlPoints:[points copy] relativeTime:base]];
+                        [points removeAllObjects];
+                    }
                 }
             }
         }
-        self.chunkPattern = events.count ? [[CHHapticPattern alloc] initWithEvents:events parameters:@[] error:&rerr] : nil;
+        self.chunkPattern = events.count ? [[CHHapticPattern alloc] initWithEvents:events parameterCurves:curves error:&rerr] : nil;
         if (!self.chunkPattern) {
             YTMUAudioNote(@"taptic", [NSString stringWithFormat:@"Chunk %ld envelope unavailable code=%ld", (long)idx, (long)rerr.code]);
             [self tapticTeardown];
@@ -1247,6 +1265,16 @@ void YTMUTapticSpeakerStop(void) {
 BOOL YTMUTapticSpeakerIsActive(void) {
     YTMUMusicHapticsManager *s = [YTMUMusicHapticsManager sharedInstance];
     return s.tapticLiveMode || s.tapticPlayer != nil || s.tapticPreparing;
+}
+
+void YTMUTapticRefreshPreferences(void) {
+    YTMUMusicHapticsManager *s = [YTMUMusicHapticsManager sharedInstance];
+    [s tapticTeardown];
+    s.stoppedTapticVid = nil;
+    if (YTMU(@"musicHaptics") && YTMU(@"tapticSpeaker")) {
+        NSDictionary *info = MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo;
+        if (info) [s tapticHandlePlaybackState:info];
+    }
 }
 
 // Second stream for Sing. It only prepares the song's audio for the

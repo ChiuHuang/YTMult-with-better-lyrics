@@ -159,7 +159,7 @@
             sw.onTintColor = [UIColor colorWithRed:30.0/255.0 green:150.0/255.0 blue:245.0/255.0 alpha:1.0];
             [sw addTarget:self action:@selector(toggleTapticSwitch:) forControlEvents:UIControlEventValueChanged];
             id val = YTMUltimateDict[@"tapticSpeaker"];
-            sw.on = (val != nil) ? [val boolValue] : NO; // Default OFF
+            sw.on = (val != nil) ? [val boolValue] : YES;
             cell.accessoryView = sw;
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
             return cell;
@@ -462,6 +462,7 @@
     NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:[defaults dictionaryForKey:@"YTMUltimate"]];
     d[@"musicHaptics"] = @(sender.isOn);
     [defaults setObject:d forKey:@"YTMUltimate"];
+    YTMUTapticRefreshPreferences();
     NSLog(@"[YTMU-Haptics] User toggled musicHaptics: %d", sender.isOn);
     if (sender.isOn) {
         YTMUTriggerBeatHaptic();
@@ -494,9 +495,7 @@
     d[@"tapticSpeaker"] = @(sender.isOn);
     [defaults setObject:d forKey:@"YTMUltimate"];
     NSLog(@"[YTMU-Haptics] User toggled taptic speaker: %d", sender.isOn);
-    if (!sender.isOn) {
-        YTMUTapticSpeakerStop();
-    }
+    YTMUTapticRefreshPreferences();
 }
 
 - (void)toggleSingSwitch:(ABCSwitch *)sender {

@@ -72,7 +72,15 @@ void YTMUSingPlaybackTick(void) {
             sTrack = path; sMode = mode;
             YTMUSingStatus(path ? @"Input selected" : @"Original restored", g_currentPlaybackTime, 0);
         }
-        if (!path) return;
+        if (!path) {
+            sMode = mode;
+            NSString *reason = !YTMUSingStreamIsActive() ? @"Preparation off" :
+                mode == YTMUVocalSeparationModeNormal ? @"Preparation only; Normal mode" :
+                !mgr.isModelReady ? @"Waiting for separation model" :
+                !vid.length ? @"Waiting for video ID" : @"Waiting for stereo input for current track";
+            YTMUSingStatus(reason, g_currentPlaybackTime, 0);
+            return;
+        }
     }
     double yt = [g_activePlayer respondsToSelector:@selector(currentVideoMediaTime)] ? [g_activePlayer currentVideoMediaTime] : g_currentPlaybackTime;
     double duration = [g_activePlayer respondsToSelector:@selector(currentVideoTotalMediaTime)] ? [g_activePlayer currentVideoTotalMediaTime] : 0.;

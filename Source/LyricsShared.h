@@ -523,6 +523,7 @@ void YTMUTestHapticPulse(NSInteger intensity);
 // while normal playback continues (double stream). Play uses the current
 // playback position; Stop kills the motor copy.
 BOOL YTMUTapticSpeakerPlay(void);
+void YTMUTapticRefreshPreferences(void);
 void YTMUTapticSpeakerStop(void);
 BOOL YTMUTapticSpeakerIsActive(void);
 // Second stream for Sing: prepares the song's audio for the separator but
