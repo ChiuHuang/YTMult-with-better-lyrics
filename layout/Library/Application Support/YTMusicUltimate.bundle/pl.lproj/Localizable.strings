@@ -250,3 +250,6 @@
 "SING_FOOTER" = "";
 "LIGHT_THEME" = "Light theme (follows iOS)";
 "LIGHT_THEME_DESC" = "";
+"DEBUG_SING_PLAY" = "Przetestuj Sing";
+"DEBUG_SING_EXPORT" = "Zapisz cały podkład";
+"DEBUG_SING_FAILED" = "Nie udało się wyeksportować utworu.";

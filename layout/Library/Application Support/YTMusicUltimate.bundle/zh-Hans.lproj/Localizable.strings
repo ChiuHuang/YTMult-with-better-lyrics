@@ -395,3 +395,6 @@
 "SING_FOOTER" = "";
 "LIGHT_THEME" = "浅色主题（跟随 iOS）";
 "LIGHT_THEME_DESC" = "";
+"DEBUG_SING_PLAY" = "立即测试 Sing";
+"DEBUG_SING_EXPORT" = "保存整首伴奏";
+"DEBUG_SING_FAILED" = "无法导出这首歌。";

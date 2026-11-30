@@ -250,3 +250,6 @@
 "SING_FOOTER" = "";
 "LIGHT_THEME" = "Light theme (follows iOS)";
 "LIGHT_THEME_DESC" = "";
+"DEBUG_SING_PLAY" = "Thử Sing ngay";
+"DEBUG_SING_EXPORT" = "Lưu toàn bộ nhạc nền";
+"DEBUG_SING_FAILED" = "Không thể xuất bài hát này.";

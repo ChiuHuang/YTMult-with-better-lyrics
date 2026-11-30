@@ -250,3 +250,6 @@
 "SING_FOOTER" = "";
 "LIGHT_THEME" = "Light theme (follows iOS)";
 "LIGHT_THEME_DESC" = "";
+"DEBUG_SING_PLAY" = "ทดสอบ Sing ตอนนี้";
+"DEBUG_SING_EXPORT" = "บันทึกเสียงดนตรีทั้งเพลง";
+"DEBUG_SING_FAILED" = "ส่งออกเพลงนี้ไม่ได้";

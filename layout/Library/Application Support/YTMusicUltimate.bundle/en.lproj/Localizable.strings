@@ -396,3 +396,6 @@
 "SING_FOOTER" = "";
 "LIGHT_THEME" = "Light theme (follows iOS)";
 "LIGHT_THEME_DESC" = "";
+"DEBUG_SING_PLAY" = "Test Sing now";
+"DEBUG_SING_EXPORT" = "Save full instrumental";
+"DEBUG_SING_FAILED" = "Could not export this song.";

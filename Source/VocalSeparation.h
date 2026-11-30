@@ -28,3 +28,7 @@ typedef NS_ENUM(NSInteger, YTMUVocalSeparationMode) {
 // Accessed on the main thread. Preparation alone never selects a stem.
 NSString *YTMUSingPreparedAudio(NSString *videoID);
 void YTMUSingPlaybackTick(void);
+NSString *YTMUSongAudioURL(NSString *videoID);
+void YTMUSingDebugPlay(void);
+void YTMUSingPrepareExport(NSString *vid, NSURL *input, void (^completion)(BOOL));
+BOOL YTMUSingWriteInstrumental(NSURL *input, NSURL *output, YTMUMDXSeparator *separator, double expectedDuration, NSError **error);

@@ -16,6 +16,9 @@ static NSUInteger sGeneration;
 static BOOL sRendering;
 static NSMutableDictionary<NSNumber *, NSData *> *sWindows;
 static NSTimeInterval sRetryAfter;
+static NSString *sTestVid;
+static double sTestDeadline, sTestStartBy;
+static YTMUVocalSeparationMode sTestMode;
 
 static void YTMUSingStatus(NSString *state, double position, double drift) {
     if ([sStatus isEqualToString:state]) return;
@@ -44,7 +47,9 @@ static NSData *YTMURenderWindow(NSString *path, NSInteger window, NSInteger mode
     NSMutableData *samples = [NSMutableData dataWithLength:size * 6];
     float *in = samples.mutableBytes, *v = in + 2 * YTMUMDXWindowFrames, *b = v + 2 * YTMUMDXWindowFrames;
     memcpy(in, buf.audioBufferList->mBuffers[0].mData, n * 2 * sizeof(float));
-    if (![separator separateInterleavedStereo:in frames:YTMUMDXWindowFrames vocalsLeft:v vocalsRight:v+YTMUMDXWindowFrames instrumentalLeft:b instrumentalRight:b+YTMUMDXWindowFrames error:err]) return nil;
+    @synchronized (separator) {
+        if (![separator separateInterleavedStereo:in frames:YTMUMDXWindowFrames vocalsLeft:v vocalsRight:v+YTMUMDXWindowFrames instrumentalLeft:b instrumentalRight:b+YTMUMDXWindowFrames error:err]) return nil;
+    }
     float *stem = mode == YTMUVocalSeparationModeVocalOnly ? v : b;
     // Stereo PCM WAV; AVAudioPlayer retains this one in-memory window.
     uint32_t bytes = (uint32_t)n * 4, riff = bytes + 36;
@@ -58,12 +63,55 @@ static NSData *YTMURenderWindow(NSString *path, NSInteger window, NSInteger mode
     return wav;
 }
 
+BOOL YTMUSingWriteInstrumental(NSURL *input, NSURL *output, YTMUMDXSeparator *separator, double expectedDuration, NSError **error) {
+    AVAudioFile *file = [[AVAudioFile alloc] initForReading:input error:error];
+    AVAudioFramePosition frames = file.length;
+    if (frames <= 0 || frames > (UINT32_MAX-36)/4 || (expectedDuration > 0 && fabs(frames/44100.-expectedDuration)>2.)) return NO;
+    NSOutputStream *stream = [NSOutputStream outputStreamWithURL:output append:NO];
+    [stream open];
+    BOOL ok = YES;
+    for (NSInteger w=0; ok && w*YTMUMDXWindowFrames<frames; ++w) @autoreleasepool {
+        NSData *chunk = YTMURenderWindow(input.path,w,YTMUVocalSeparationModeBackgroundOnly,separator,error);
+        NSUInteger count = MIN(frames-w*YTMUMDXWindowFrames,YTMUMDXWindowFrames)*4;
+        if (chunk.length != count+44) { ok = NO; break; }
+        NSMutableData *data = [chunk mutableCopy];
+        uint32_t bytes = (uint32_t)(frames*4), riff = bytes+36;
+        uint8_t *ptr = data.mutableBytes;
+        memcpy(ptr+4,&riff,4); memcpy(ptr+40,&bytes,4);
+        for (NSUInteger i=w ? 44 : 0; i<data.length;) {
+            NSInteger wrote = [stream write:ptr+i maxLength:data.length-i];
+            if (wrote<=0) { if (error) *error=stream.streamError; ok=NO; break; }
+            i+=(NSUInteger)wrote;
+        }
+    }
+    [stream close];
+    return ok;
+}
+
+void YTMUSingDebugPlay(void) {
+    if (!YTMUSingUnlocked()) return;
+    YTMUVocalSeparationManager *mgr = YTMUVocalSeparationManager.sharedInstance;
+    sTestVid = [YTMUResolveCurrentVideoID() copy] ?: g_currentVideoID;
+    sTestMode = mgr.selectedMode == YTMUVocalSeparationModeNormal ? YTMUVocalSeparationModeBackgroundOnly : mgr.selectedMode;
+    sTestDeadline = 0; sTestStartBy = CACurrentMediaTime()+120.; sStatus = nil;
+    YTMUDebugDeviceNoteLog(@"sing", [NSString stringWithFormat:@"Debug test vid=%@ time=%.3f", sTestVid ?: @"none", g_currentPlaybackTime]);
+    YTMUSingStreamSetActive(YES);
+    [mgr loadModelIfAvailableWithCompletion:^(BOOL ready, NSError *err){
+        if (!ready) YTMUDebugDeviceNoteLog(@"sing", [NSString stringWithFormat:@"Model load failed: %@", err.localizedDescription]);
+    }];
+    YTMUSingPlaybackTick();
+}
+
 void YTMUSingPlaybackTick(void) {
+    if (sTestVid && (!YTMUSingUnlocked() || !YTMUSingStreamIsActive() || ![sTestVid isEqualToString:g_currentVideoID] || CACurrentMediaTime()>=(sTestDeadline ?: sTestStartBy))) {
+        YTMUDebugDeviceNoteLog(@"sing", sTestDeadline ? @"Debug test finished" : @"Debug test ended before stem start");
+        sTestVid=nil;
+    }
     if (!sTrack && !YTMUSingStreamIsActive()) return;
     YTMUVocalSeparationManager *mgr = [YTMUVocalSeparationManager sharedInstance];
     NSString *vid = g_currentVideoID;
-    NSString *path = mgr.isSingEnabled ? YTMUSingPreparedAudio(vid) : nil;
-    NSInteger mode = mgr.selectedMode;
+    NSInteger mode = sTestVid ? sTestMode : mgr.selectedMode;
+    NSString *path = (mgr.isSingEnabled || (sTestVid && mgr.isModelReady)) ? YTMUSingPreparedAudio(vid) : nil;
     if (!path || ![sTrack isEqualToString:path] || sMode != mode) {
         if (sTrack || path) {
             YTMUReleaseStem();
@@ -130,8 +178,13 @@ void YTMUSingPlaybackTick(void) {
         audio.currentTime = offset;
         if (![audio play]) { YTMUSingStatus(@"Stem start failed", t, 0); return; }
         sOriginal = match; sPreviousMute = match.muted; match.muted = YES;
+        if (!match.muted) {
+            [audio stop]; YTMUReleaseStem();
+            YTMUSingStatus(@"Original mute failed", t, 0); return;
+        }
         sStem = audio; sPlayingWindow = index;
-        YTMUSingStatus(@"Stem playing; original muted", t, 0);
+        if (sTestVid && !sTestDeadline) sTestDeadline=CACurrentMediaTime()+15.;
+        YTMUSingStatus(@"Stem playing; original muted", t, audio.currentTime + t-offset - CMTimeGetSeconds(match.currentTime));
     } else {
         double drift = sStem.currentTime-offset;
         if (fabs(drift)>0.12) { sStem.currentTime = offset; YTMUSingStatus(@"Stem realigned", t, drift); }

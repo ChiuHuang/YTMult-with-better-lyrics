@@ -250,3 +250,6 @@
 "SING_FOOTER" = "";
 "LIGHT_THEME" = "Light theme (follows iOS)";
 "LIGHT_THEME_DESC" = "";
+"DEBUG_SING_PLAY" = "Išbandyti Sing";
+"DEBUG_SING_EXPORT" = "Išsaugoti visą akompanimentą";
+"DEBUG_SING_FAILED" = "Nepavyko eksportuoti dainos.";

@@ -250,3 +250,6 @@
 "SING_FOOTER" = "";
 "LIGHT_THEME" = "Light theme (follows iOS)";
 "LIGHT_THEME_DESC" = "";
+"DEBUG_SING_PLAY" = "Проверить Sing";
+"DEBUG_SING_EXPORT" = "Сохранить всю минусовку";
+"DEBUG_SING_FAILED" = "Не удалось экспортировать трек.";

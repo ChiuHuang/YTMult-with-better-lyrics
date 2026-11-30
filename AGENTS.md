@@ -27,6 +27,7 @@
   `Open / pending`: only what is genuinely not done.
 
 Current:
+- `[DONE] ses_sing_debug | added transient live Sing test and full instrumental WAV export; local syntax and 14 locales checked, device verification pending.`
 - `[DONE] ses_taptic_curve | Taptic defaults on with Music Haptics, explicit off preserved; one continuous event per chunk with interpolated gain. Sing logs preparation-only and waiting states; device verification pending.`
 - `[DONE] ses_sing_sync | connected MDX playback to the original player's clock and mute; Taptic uses amplitude-driven motor events | next: verify Sing and Taptic on device with paired capture`
 - `[DONE] ses_luna_deploy | deployed 2df5d00 to the lyrics container; HTTPS and both Luna API modes verified`
@@ -417,6 +418,7 @@ reader needs.
   real data needs real fixtures (`_extract_video_id` is exactly 11 chars).
 
 ## Done recently (digest — details are in the commit messages, `git show <sha>`)
+- `Sing Debug` — test the current stem without persisting a mode change; export uses a downloaded file or a video-keyed stream, never the latest unkeyed URL. Verify mute, sync and exported duration on device.
 - `Sing playback` — prepare stereo 44.1 kHz, render selected MDX windows off-thread, mute only with a matched playing AVPlayer and a started stem; Taptic now uses continuous haptic events. Debug capture sources: sing, sing-player-path, taptic. Device verification pending.
 - `2df5d00` — GPT-6 Luna preferred for single/batch retitle and blocking/SSE translate. Deployed to Pelican container `80581121-b6c9-4f15-b147-f33398835e42`; key in the ignored config (0600), live blocking/SSE requests returned text. Cache hits still bypass providers.
 - `unreleased` — ISRC resolution prefers playback metadata, searches MusicBrainz by title and ranks title/artist credits; strong haptics reach full intensity; README stats read live badge endpoints. Trap: Vitrine uses Spotify-private track metadata, which YouTube Music does not expose through the same interface.

@@ -250,3 +250,6 @@
 "SING_FOOTER" = "";
 "LIGHT_THEME" = "Light theme (follows iOS)";
 "LIGHT_THEME_DESC" = "";
+"DEBUG_SING_PLAY" = "Sing を今すぐテスト";
+"DEBUG_SING_EXPORT" = "曲全体の伴奏を保存";
+"DEBUG_SING_FAILED" = "この曲を書き出せませんでした。";

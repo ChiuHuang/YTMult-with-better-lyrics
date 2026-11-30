@@ -37,7 +37,8 @@ static NSString *YTMUDebugTrimmed(NSString *text, NSUInteger maxChars) {
     return [[text substringToIndex:maxChars] stringByAppendingString:@"..."];
 }
 
-@interface DebugSettingsController ()
+@interface DebugSettingsController () <UIDocumentPickerDelegate>
+@property (nonatomic, strong) NSURL *exportFolder;
 @property (nonatomic, strong) NSTimer *refreshTimer;
 @property (nonatomic, strong) NSDictionary *streamStatus;
 @end
@@ -230,7 +231,7 @@ static NSString *YTMUDebugTrimmed(NSString *text, NSUInteger maxChars) {
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 6;
     if (section == 1) return 3;
-    if (section == 2) return 4;
+    if (section == 2) return YTMUSingUnlocked() ? 6 : 4;
     if (section == 3) return 5;
     return 0;
 }
@@ -326,6 +327,7 @@ static NSString *YTMUDebugTrimmed(NSString *text, NSUInteger maxChars) {
         cell.detailTextLabel.numberOfLines = 0;
     }
     cell.accessoryView = nil;
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     cell.accessoryType = UITableViewCellAccessoryNone;
     cell.textLabel.textColor = [UIColor systemBlueColor];
     cell.detailTextLabel.text = nil;
@@ -344,6 +346,13 @@ static NSString *YTMUDebugTrimmed(NSString *text, NSUInteger maxChars) {
         cell.imageView.image = [UIImage systemImageNamed:@"scope"];
         BOOL ready = YTMUDebugDeviceEnabled() && YTMUDebugDeviceToken().length;
         cell.detailTextLabel.text = ready ? LOC(@"DEBUG_CENSUS_DESC") : LOC(@"DEBUG_CENSUS_NEEDED");
+    } else if (row >= 4) {
+        cell.textLabel.text = row == 4 ? LOC(@"DEBUG_SING_PLAY") : LOC(@"DEBUG_SING_EXPORT");
+        cell.imageView.image = [UIImage systemImageNamed:row == 4 ? @"play.circle" : @"square.and.arrow.down"];
+        if (row == 5 && self.exportFolder) {
+            UIActivityIndicatorView *activity = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+            [activity startAnimating]; cell.accessoryView = activity;
+        }
     } else {
         // Sing is unfinished: its settings section and the player's mic bar
         // stay hidden until this switch is on. The pref is read live.
@@ -370,6 +379,8 @@ static NSString *YTMUDebugTrimmed(NSString *text, NSUInteger maxChars) {
         return;
     }
     if (indexPath.section != 2) return;
+    if (indexPath.row == 4) { YTMUSingDebugPlay(); return; }
+    if (indexPath.row == 5) { [self ytmu_exportInstrumental]; return; }
     if (indexPath.row == 3) return; // the Sing switch handles its own tap
     if (indexPath.row == 0) {
         [self ytmu_copyDiagnostics];
@@ -380,6 +391,49 @@ static NSString *YTMUDebugTrimmed(NSString *text, NSUInteger maxChars) {
         return;
     }
     [self ytmu_sendTestLog];
+}
+
+- (void)ytmu_clearExport {
+    if (self.exportFolder) [[NSFileManager defaultManager] removeItemAtURL:self.exportFolder error:nil];
+    self.exportFolder = nil;
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:2] withRowAnimation:UITableViewRowAnimationNone];
+}
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller { [self ytmu_clearExport]; }
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls { [self ytmu_clearExport]; }
+
+- (void)ytmu_exportInstrumental {
+    if (self.exportFolder || !YTMUSingUnlocked()) return;
+    NSString *vid = YTMUResolveCurrentVideoID() ?: g_currentVideoID;
+    double duration = [g_activePlayer respondsToSelector:@selector(currentVideoTotalMediaTime)] ? [g_activePlayer currentVideoTotalMediaTime] : 0;
+    NSURL *folder = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSError *mkdirError = nil;
+    if (vid.length != 11 || ![[NSFileManager defaultManager] createDirectoryAtURL:folder withIntermediateDirectories:NO attributes:nil error:&mkdirError]) {
+        [self ytmu_alertWithTitle:LOC(@"DEBUG_SING_EXPORT") message:mkdirError.localizedDescription ?: LOC(@"DEBUG_SING_FAILED")]; return;
+    }
+    self.exportFolder = folder;
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:2] withRowAnimation:UITableViewRowAnimationNone];
+    NSURL *input = [folder URLByAppendingPathComponent:@"input.caf"];
+    NSURL *output = [folder URLByAppendingPathComponent:[vid stringByAppendingString:@"-instrumental.wav"]];
+    YTMUVocalSeparationManager *mgr = YTMUVocalSeparationManager.sharedInstance;
+    [mgr loadModelIfAvailableWithCompletion:^(BOOL ready, NSError *modelError){
+        if (!ready) { [self ytmu_clearExport]; [self ytmu_alertWithTitle:LOC(@"DEBUG_SING_EXPORT") message:modelError.localizedDescription ?: LOC(@"DEBUG_SING_FAILED")]; return; }
+        YTMUSingPrepareExport(vid,input,^(BOOL converted){
+            NSError *error = nil;
+            BOOL ok = converted && YTMUSingWriteInstrumental(input,output,mgr.separator,duration,&error);
+            [[NSFileManager defaultManager] removeItemAtURL:input error:nil];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!self.view.window || self.presentedViewController || !YTMUSingUnlocked()) { [self ytmu_clearExport]; return; }
+                if (!ok) {
+                    YTMUDebugDeviceNoteLog(@"sing",converted ? @"Instrumental export: separation/write failed" : @"Instrumental export: source or conversion failed");
+                    [self ytmu_clearExport]; [self ytmu_alertWithTitle:LOC(@"DEBUG_SING_EXPORT") message:error.localizedDescription ?: LOC(@"DEBUG_SING_FAILED")]; return;
+                }
+                YTMUDebugDeviceNoteLog(@"sing", [NSString stringWithFormat:@"Instrumental export ready vid=%@",vid]);
+                UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initWithURL:output inMode:UIDocumentPickerModeExportToService];
+                picker.delegate = self; [self presentViewController:picker animated:YES completion:nil];
+            });
+        });
+    }];
 }
 
 // The fetch credential is the pairing token itself: the server stores only its
@@ -421,6 +475,7 @@ static NSString *YTMUDebugTrimmed(NSString *text, NSUInteger maxChars) {
         // separator: mode is the only thing the player path checks.
         [YTMUVocalSeparationManager sharedInstance].selectedMode = YTMUVocalSeparationModeNormal;
     }
+    if ([key isEqualToString:@"singDebugVisible"]) [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:2] withRowAnimation:UITableViewRowAnimationNone];
 }
 
 - (void)segmentChanged:(UISegmentedControl *)sender {

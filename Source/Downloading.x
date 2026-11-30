@@ -147,6 +147,11 @@ NSString *YTMUCapturedAudioStreamURL(NSString *videoID) {
     return raw.length ? YTMUCleanStreamURL(raw) : nil;
 }
 
+NSString *YTMUSongAudioURL(NSString *videoID) {
+    NSMutableDictionary *store = YTMUStreamStore();
+    @synchronized(store) { return videoID.length ? YTMUCleanStreamURL(store[videoID]) : nil; }
+}
+
 // ---------------------------------------------------------------------------
 // RUNTIME PROBE. The capture file (devfecab41d, 300 records over two days)
 // settled the assumption this capture was built on: youtubei API calls,
@@ -452,12 +457,15 @@ static void YTMUDebugProbeRuntime(id player, id watch, id nowPlaying, NSString *
 // URL, keep it keyed by the video id it belongs to (the URL's own id param
 // when the caller had none), and note a drill probe when the response held
 // no audio at all.
+static NSString *YTMUResponseVideoID(id response);
+
 static void YTMUConsumeResponse(id response, NSString *vid) {
     if (!response) return;
     @try {
         NSString *url = YTMUAudioURLFromStreaming(YTMUStreamingDataFrom(YTMUResponseData(response)));
         if (url.length) {
-            NSString *key = vid.length ? vid : YTMUQueryParam(url, @"id");
+            NSString *responseVid = YTMUResponseVideoID(response);
+            NSString *key = responseVid ?: (vid.length ? vid : YTMUQueryParam(url, @"id"));
             NSMutableDictionary *store = YTMUStreamStore();
             @synchronized(store) {
                 if (key.length) store[key] = url;

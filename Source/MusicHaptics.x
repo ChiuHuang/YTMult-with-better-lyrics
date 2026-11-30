@@ -1307,7 +1307,7 @@ void YTMUSingStreamSetActive(BOOL active) {
         return;
     }
     NSString *base = [[s tapticCAPathForVid:vid] stringByDeletingPathExtension];
-    NSString *dst = [base stringByAppendingString:@".sing-stereo.caf"];
+    NSString *dst = [base stringByAppendingString:@".sing-keyed.caf"];
     g_singVid = [vid copy];
     if ([[NSFileManager defaultManager] fileExistsAtPath:dst]) {
         g_singPath = dst;
@@ -1316,7 +1316,7 @@ void YTMUSingStreamSetActive(BOOL active) {
     }
     NSString *source = YTMULocalAudioPathForVideoID(vid);
     BOOL streamed = source.length == 0;
-    if (streamed) source = YTMUCapturedAudioStreamURL(vid);
+    if (streamed) source = YTMUSongAudioURL(vid);
     if (!source.length) {
         g_ytmuSingStreamActive = NO;
         YTMUAudioNote(@"sing", @"Preparation failed: no local file or captured stream");
@@ -1338,6 +1338,14 @@ void YTMUSingStreamSetActive(BOOL active) {
             g_singPath = ready ? dst : nil;
             YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Stereo input ready=%d rc=%ld", ready, rc]);
         });
+    });
+}
+
+void YTMUSingPrepareExport(NSString *vid, NSURL *input, void (^completion)(BOOL)) {
+    NSString *source = YTMULocalAudioPathForVideoID(vid) ?: YTMUSongAudioURL(vid);
+    dispatch_async(YTMUTapticConvertQueue(), ^{
+        BOOL ok = source.length && [MobileFFmpeg executeWithArguments:@[@"-xerror", @"-i", source, @"-vn", @"-ac", @"2", @"-ar", @"44100", @"-c:a", @"pcm_f32le", input.path]] == 0;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{ completion(ok); });
     });
 }
 

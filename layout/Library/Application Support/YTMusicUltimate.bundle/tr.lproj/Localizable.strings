@@ -250,3 +250,6 @@
 "SING_FOOTER" = "";
 "LIGHT_THEME" = "Light theme (follows iOS)";
 "LIGHT_THEME_DESC" = "";
+"DEBUG_SING_PLAY" = "Sing’i şimdi dene";
+"DEBUG_SING_EXPORT" = "Enstrümantal parçanın tamamını kaydet";
+"DEBUG_SING_FAILED" = "Şarkı dışa aktarılamadı.";
