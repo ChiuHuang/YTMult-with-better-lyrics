@@ -19,6 +19,30 @@ static NSTimeInterval sRetryAfter;
 static NSString *sTestVid;
 static double sTestDeadline, sTestStartBy;
 static YTMUVocalSeparationMode sTestMode;
+static double sTestNextPlayerLog;
+
+static double YTMUSingVideoTime(void) {
+    return [g_activePlayer respondsToSelector:@selector(currentVideoMediaTime)] ? [g_activePlayer currentVideoMediaTime] : g_currentPlaybackTime;
+}
+
+static void YTMUSingNoteCandidates(AVPlayer *match, NSUInteger passing, double yt, double duration) {
+    double now = CACurrentMediaTime();
+    if (!sTestVid || now < sTestNextPlayerLog) return;
+    sTestNextPlayerLog = now + 5.;
+    NSArray<AVPlayer *> *players = sPlayers.allObjects;
+    YTMUDebugDeviceNoteLog(@"sing-player-path", [NSString stringWithFormat:@"Match snapshot: controller=%@ yt=%.3f duration=%.3f cachedClock=%.3f candidates=%lu passing=%lu selected=%d",
+        g_activePlayer ? NSStringFromClass([g_activePlayer class]) : @"none", yt, duration, g_currentPlaybackTime,
+        (unsigned long)players.count, (unsigned long)passing, match != nil]);
+    for (NSUInteger i = 0; i < MIN(players.count, 4u); i++) {
+        AVPlayer *player = players[i];
+        AVPlayerItem *item = player.currentItem;
+        double pos = CMTimeGetSeconds(player.currentTime);
+        double length = item ? CMTimeGetSeconds(item.duration) : NAN;
+        YTMUDebugDeviceNoteLog(@"sing-player-path", [NSString stringWithFormat:@"Candidate %lu: %@ item=%@ status=%ld control=%ld rate=%.2f pos=%.3f delta=%.3f duration=%.3f muted=%d",
+            (unsigned long)i, NSStringFromClass([player class]), item ? NSStringFromClass([item class]) : @"none", (long)item.status,
+            (long)player.timeControlStatus, player.rate, pos, pos-yt, length, player.muted]);
+    }
+}
 
 static void YTMUSingStatus(NSString *state, double position, double drift) {
     if ([sStatus isEqualToString:state]) return;
@@ -93,8 +117,8 @@ void YTMUSingDebugPlay(void) {
     YTMUVocalSeparationManager *mgr = YTMUVocalSeparationManager.sharedInstance;
     sTestVid = [YTMUResolveCurrentVideoID() copy] ?: g_currentVideoID;
     sTestMode = mgr.selectedMode == YTMUVocalSeparationModeNormal ? YTMUVocalSeparationModeBackgroundOnly : mgr.selectedMode;
-    sTestDeadline = 0; sTestStartBy = CACurrentMediaTime()+120.; sStatus = nil;
-    YTMUDebugDeviceNoteLog(@"sing", [NSString stringWithFormat:@"Debug test vid=%@ time=%.3f", sTestVid ?: @"none", g_currentPlaybackTime]);
+    sTestDeadline = 0; sTestStartBy = CACurrentMediaTime()+120.; sTestNextPlayerLog = 0; sStatus = nil;
+    YTMUDebugDeviceNoteLog(@"sing", [NSString stringWithFormat:@"Debug test vid=%@ mode=%ld time=%.3f", sTestVid ?: @"none", (long)sTestMode, YTMUSingVideoTime()]);
     YTMUSingStreamSetActive(YES);
     [mgr loadModelIfAvailableWithCompletion:^(BOOL ready, NSError *err){
         if (!ready) YTMUDebugDeviceNoteLog(@"sing", [NSString stringWithFormat:@"Model load failed: %@", err.localizedDescription]);
@@ -130,20 +154,26 @@ void YTMUSingPlaybackTick(void) {
             return;
         }
     }
-    double yt = [g_activePlayer respondsToSelector:@selector(currentVideoMediaTime)] ? [g_activePlayer currentVideoMediaTime] : g_currentPlaybackTime;
+    double yt = YTMUSingVideoTime();
     double duration = [g_activePlayer respondsToSelector:@selector(currentVideoTotalMediaTime)] ? [g_activePlayer currentVideoTotalMediaTime] : 0.;
     AVPlayer *match = nil;
+    NSUInteger passing = 0;
     for (AVPlayer *p in sPlayers) {
         if (!p.currentItem || p.currentItem.status != AVPlayerItemStatusReadyToPlay || p.timeControlStatus != AVPlayerTimeControlStatusPlaying || p.rate <= 0) continue;
         double pos = CMTimeGetSeconds(p.currentTime);
         double itemDuration = CMTimeGetSeconds(p.currentItem.duration);
         if (duration > 0 && isfinite(itemDuration) && fabs(itemDuration-duration)>2.) continue;
         if (!isfinite(pos) || !isfinite(yt) || fabs(pos-yt) > 0.65) continue;
-        if (match) { match = nil; break; }
+        passing++;
         match = p;
     }
+    if (passing != 1) match = nil;
     if (match != sOriginal || !match) YTMUReleaseStem();
-    if (!match || (match.muted && match != sOriginal)) { YTMUSingStatus(@"Waiting for matching playing AVPlayer", yt, 0); return; }
+    if (!match || (match.muted && match != sOriginal)) {
+        YTMUSingStatus(passing > 1 ? @"Multiple matching AVPlayers" : match ? @"Matching AVPlayer already muted" : @"Waiting for matching playing AVPlayer", yt, 0);
+        YTMUSingNoteCandidates(match, passing, yt, duration);
+        return;
+    }
     double t = MAX(0., CMTimeGetSeconds(match.currentTime));
     NSInteger index = (NSInteger)floor(t * YTMUMDXSampleRate / YTMUMDXWindowFrames);
     double offset = t - (double)index * YTMUMDXWindowFrames / YTMUMDXSampleRate;

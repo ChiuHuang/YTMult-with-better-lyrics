@@ -27,6 +27,9 @@
   `Open / pending`: only what is genuinely not done.
 
 Current:
+- `[DONE] ses_sing_match | device export verified; live test blocked before mute, new player snapshots distinguish no candidates, state/clock rejection and ambiguity; needs paired device rerun.`
+- `[DONE] ses_490_identity | GitHub and both mirrors serve byte-identical 490 with the Sing Debug dylib; beta source serves 490, stable serves 465. Check installed footer SHA to distinguish active tweak from package metadata.`
+- `[DONE] ses_sing_find | Build 490 beta IPA published; both actions sit directly below the Sing switch after enabling it in Debug > Actions.`
 - `[DONE] ses_sing_debug | added transient live Sing test and full instrumental WAV export; local syntax and 14 locales checked, device verification pending.`
 - `[DONE] ses_taptic_curve | Taptic defaults on with Music Haptics, explicit off preserved; one continuous event per chunk with interpolated gain. Sing logs preparation-only and waiting states; device verification pending.`
 - `[DONE] ses_sing_sync | connected MDX playback to the original player's clock and mute; Taptic uses amplitude-driven motor events | next: verify Sing and Taptic on device with paired capture`
@@ -418,6 +421,7 @@ reader needs.
   real data needs real fixtures (`_extract_video_id` is exactly 11 chars).
 
 ## Done recently (digest — details are in the commit messages, `git show <sha>`)
+- `Sing match diagnostics` — report candidate state and both clocks without relaxing mute eligibility. Device `V6TEcoNUmc8` reached 91.02s with cached stereo input but no match.
 - `Sing Debug` — test the current stem without persisting a mode change; export uses a downloaded file or a video-keyed stream, never the latest unkeyed URL. Verify mute, sync and exported duration on device.
 - `Sing playback` — prepare stereo 44.1 kHz, render selected MDX windows off-thread, mute only with a matched playing AVPlayer and a started stem; Taptic now uses continuous haptic events. Debug capture sources: sing, sing-player-path, taptic. Device verification pending.
 - `2df5d00` — GPT-6 Luna preferred for single/batch retitle and blocking/SSE translate. Deployed to Pelican container `80581121-b6c9-4f15-b147-f33398835e42`; key in the ignored config (0600), live blocking/SSE requests returned text. Cache hits still bypass providers.
