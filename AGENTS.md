@@ -27,6 +27,7 @@
   `Open / pending`: only what is genuinely not done.
 
 Current:
+- `[DONE] ses_glass_default | Liquid Glass defaults off and its master gates the full styling stack; saved preferences preserved, ObjC/ObjC++ syntax verified.`
 - `[DONE] ses_taptic_ab | added haptics-only A/B with downloaded audio, pause confirmation and transport restore; local syntax and 14 locales checked, device test pending.`
 - `[DONE] ses_sing_match | device export verified; live test blocked before mute, new player snapshots distinguish no candidates, state/clock rejection and ambiguity; needs paired device rerun.`
 - `[DONE] ses_490_identity | GitHub and both mirrors serve byte-identical 490 with the Sing Debug dylib; beta source serves 490, stable serves 465. Check installed footer SHA to distinguish active tweak from package metadata.`
@@ -422,6 +423,7 @@ reader needs.
   real data needs real fixtures (`_extract_video_id` is exactly 11 chars).
 
 ## Done recently (digest — details are in the commit messages, `git show <sha>`)
+- `Liquid Glass default` — the existing master now gates all surfaces and seeds off; existing saved values and individual surface selections stay intact.
 - `Taptic A/B` — compare identical excerpts as RMS versus bass and transient onsets; requires a downloaded track. Independent of the Sing AVPlayer match; no audio events or preference changes.
 - `Sing match diagnostics` — report candidate state and both clocks without relaxing mute eligibility. Device `V6TEcoNUmc8` reached 91.02s with cached stereo input but no match.
 - `Sing Debug` — test the current stem without persisting a mode change; export uses a downloaded file or a video-keyed stream, never the latest unkeyed URL. Verify mute, sync and exported duration on device.

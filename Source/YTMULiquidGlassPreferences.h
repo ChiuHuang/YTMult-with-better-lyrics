@@ -61,16 +61,11 @@ void YTMUAppSettingsInvalidateCache(void);
 //     so no V2 key ever collides with a V1 key and every key keeps exactly
 //     one meaning on every install, old or new. (This renames one V2 key; no
 //     V1 key was touched.)
-//  2. Each V1 predicate additionally requires its V2 replacement to be OFF
-//     (YTMULGV1Allowed below), so V1 is a fallback generation, never a
-//     second layer on top of V2.
-//  3. The bootstrap writes an explicit value for all twelve keys, so "unset"
-//     can never mean two different things: the ten V2 keys default ON (the new
-//     look) and the two V1 keys default OFF. Changing the V1 default from
-//     "on" to "off" is deliberate and is the product decision here: it means
-//     "Liquid Glass off" really turns material off instead of silently
-//     falling back to the old glass, and V1 is reachable again by setting its
-//     own key to YES with the matching V2 key off.
+//  2. Legacy styling requires the Liquid Glass master ON and its individual
+//     V2 replacement OFF, so the two generations cannot stack.
+//  3. The bootstrap fills missing keys without overwriting existing choices.
+//     The Liquid Glass master and both V1 keys default OFF. V2 surfaces
+//     retain their individual settings when the master is off.
 // V1 stays compiled (it is not dead code, it is the fallback). Nothing else in
 // the V2 stack may read a key directly, so no copy of a predicate can drift
 // away from this policy.
@@ -82,6 +77,10 @@ static inline BOOL YTMULGPreference(NSString *key, BOOL fallback) {
     NSDictionary *p = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"YTMUltimate"];
     id value = p[key];
     return value == nil ? fallback : [value boolValue];
+}
+
+static inline BOOL YTMULGMasterEnabled(void) {
+    return YTMULGPreference(@"liquidGlassV2Enabled", NO);
 }
 
 // The tweak's own master switch (row 0 of the main settings page). Every V1 and
@@ -126,22 +125,24 @@ static inline BOOL YTMULGAvailable(void) {
 BOOL YTMULGServerAllows(NSString *key);
 
 static inline BOOL YTMULGFeatureEnabled(NSString *v2Key) {
-    return YTMULGTweakEnabled() && YTMULGAvailable() && YTMULGPreference(v2Key, YES) && YTMULGServerAllows(v2Key);
+    if (!YTMULGMasterEnabled() || !YTMULGTweakEnabled() || !YTMULGAvailable()) return NO;
+    static NSString *const master = @"liquidGlassV2Enabled";
+    if (!YTMULGServerAllows(master)) return NO;
+    return [v2Key isEqualToString:master] || (YTMULGPreference(v2Key, YES) && YTMULGServerAllows(v2Key));
 }
 
 // The V1 counterpart of a V2 key: V1 only runs when its V2 replacement is off.
 // This is the gate Source/LiquidGlass.xm and Source/FullPlayerLiquidGlass.xm
 // call; a V1 predicate that does not call it can double-apply against V2.
 static inline BOOL YTMULGV1Allowed(NSString *v2Key) {
-    return YTMULGTweakEnabled() && YTMULGAvailable() && !YTMULGPreference(v2Key, YES);
+    return YTMULGMasterEnabled() && YTMULGTweakEnabled() && YTMULGAvailable() &&
+        YTMULGServerAllows(@"liquidGlassV2Enabled") && !YTMULGPreference(v2Key, YES);
 }
 
-// The ten V2 keys, all on by default. `liquidGlassV2Enabled` is the V2 master
-// (mini player V3); `fullPlayerV2Enabled` is the full player; the rest are the
-// per-surface V2 look plus the artwork theme pair.
+// Surface defaults take effect only when the Liquid Glass master is on.
 static inline NSDictionary<NSString *, NSNumber *> *YTMULGDefaultPreferences(void) {
     return @{
-        @"liquidGlassV2Enabled": @YES,
+        @"liquidGlassV2Enabled": @NO,
         @"fullPlayerV2Enabled": @YES,
         @"lyricsV2Enabled": @YES,
         @"queueV2Enabled": @YES,

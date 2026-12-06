@@ -1,13 +1,8 @@
 #import <Foundation/Foundation.h>
 #import "YTMULiquidGlassPreferences.h"
 
-// Fills in every key the Liquid Glass stack reads, so "unset" never means two
-// different things: the eight V2 keys land ON (the new look) and the two V1
-// keys land OFF (V1 is the fallback, see YTMULiquidGlassPreferences.h). Only
-// nil keys are written, so an existing value -- including a user's deliberate
-// NO or a leftover V1 YES -- is never overwritten, and the V2 gate in
-// YTMULGV1Allowed decides which generation runs. Run once per process, in
-// %ctor, before any hook can read a key.
+// Seed missing keys only. The master defaults off; individual surface
+// preferences are retained when the master is turned off.
 %ctor {
     @autoreleasepool {
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;

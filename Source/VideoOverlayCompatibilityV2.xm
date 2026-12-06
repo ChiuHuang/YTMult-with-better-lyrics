@@ -1,9 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import "YTMULiquidGlassPreferences.h"
-// No feature key of its own: this only takes the shadows off surfaces the V2
-// glass leaves behind, so it follows the tweak master plus the material gate.
-static BOOL YTMUVideoCompatEnabled(void){return YTMULGTweakEnabled()&&YTMULGAvailable();}
+static BOOL YTMUVideoCompatEnabled(void){return YTMULGFeatureEnabled(@"videoV2Enabled");}
 
 static char kYTMUVideoOverlayLastBounds;
 // The carousel's VIDEO page: the overlay drops into the SAME mount as the

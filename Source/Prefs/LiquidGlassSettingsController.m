@@ -13,11 +13,7 @@
     [super viewDidLoad];
     self.title = LOC(@"LG_TITLE");
     self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
-    // Every key here is one of the ten keys seeded by
-    // LiquidGlassPreferencesBootstrap.xm; the V1 keys that gate the old
-    // generation (liquidGlassEnabled, fullPlayerLiquidGlassEnabled) are
-    // deliberately not rows -- see the policy block in
-    // YTMULiquidGlassPreferences.h.
+    // The bootstrap seeds these keys. The legacy V1 keys have no rows.
     self.groups = @[
         @[
             @{@"title":LOC(@"LG_MASTER"), @"key":@"liquidGlassV2Enabled", @"subtitle":LOC(@"LG_MASTER_DESC")},
@@ -72,7 +68,7 @@
     // it must not be read through YTMULGPreference.
     toggle.on = [key isEqualToString:@"allowServerFeatureControl"]
         ? YTMULyricsPreference(key, YES)
-        : YTMULGPreference(key, YES);
+        : [key isEqualToString:@"liquidGlassV2Enabled"] ? YTMULGMasterEnabled() : YTMULGPreference(key, YES);
     toggle.accessibilityIdentifier = key;
     [toggle addTarget:self action:@selector(toggleChanged:) forControlEvents:UIControlEventValueChanged];
     cell.accessoryView = toggle;
