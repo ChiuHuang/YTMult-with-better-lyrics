@@ -253,3 +253,7 @@
 "DEBUG_SING_PLAY" = "اختبار Sing الآن";
 "DEBUG_SING_EXPORT" = "حفظ المرافقة الموسيقية كاملة";
 "DEBUG_SING_FAILED" = "تعذّر تصدير هذه الأغنية.";
+"DEBUG_TAPTIC_AB" = "اختبار Taptic بنمطين";
+"DEBUG_TAPTIC_AB_A" = "أ: مستوى الصوت";
+"DEBUG_TAPTIC_AB_B" = "ب: الإيقاع والجهير";
+"DEBUG_TAPTIC_AB_FAILED" = "شغّل أغنية مُنزّلة وحاول مجددًا.";

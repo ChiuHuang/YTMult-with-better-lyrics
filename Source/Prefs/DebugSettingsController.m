@@ -39,6 +39,7 @@ static NSString *YTMUDebugTrimmed(NSString *text, NSUInteger maxChars) {
 
 @interface DebugSettingsController () <UIDocumentPickerDelegate>
 @property (nonatomic, strong) NSURL *exportFolder;
+@property (nonatomic, assign) NSUInteger tapticABPhase;
 @property (nonatomic, strong) NSTimer *refreshTimer;
 @property (nonatomic, strong) NSDictionary *streamStatus;
 @end
@@ -231,7 +232,7 @@ static NSString *YTMUDebugTrimmed(NSString *text, NSUInteger maxChars) {
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 6;
     if (section == 1) return 3;
-    if (section == 2) return YTMUSingUnlocked() ? 6 : 4;
+    if (section == 2) return YTMUSingUnlocked() ? 7 : 5;
     if (section == 3) return 5;
     return 0;
 }
@@ -346,7 +347,16 @@ static NSString *YTMUDebugTrimmed(NSString *text, NSUInteger maxChars) {
         cell.imageView.image = [UIImage systemImageNamed:@"scope"];
         BOOL ready = YTMUDebugDeviceEnabled() && YTMUDebugDeviceToken().length;
         cell.detailTextLabel.text = ready ? LOC(@"DEBUG_CENSUS_DESC") : LOC(@"DEBUG_CENSUS_NEEDED");
-    } else if (row >= 4) {
+    } else if (row == (YTMUSingUnlocked() ? 6 : 4)) {
+        cell.textLabel.text = LOC(@"DEBUG_TAPTIC_AB");
+        cell.imageView.image = [UIImage systemImageNamed:@"waveform"];
+        if (self.tapticABPhase) {
+            UIActivityIndicatorView *activity = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+            [activity startAnimating]; cell.accessoryView = activity;
+            if (self.tapticABPhase == 1) cell.detailTextLabel.text = LOC(@"DEBUG_TAPTIC_AB_A");
+            if (self.tapticABPhase == 2) cell.detailTextLabel.text = LOC(@"DEBUG_TAPTIC_AB_B");
+        }
+    } else if (row >= 5) {
         cell.textLabel.text = row == 4 ? LOC(@"DEBUG_SING_PLAY") : LOC(@"DEBUG_SING_EXPORT");
         cell.imageView.image = [UIImage systemImageNamed:row == 4 ? @"play.circle" : @"square.and.arrow.down"];
         if (row == 5 && self.exportFolder) {
@@ -379,6 +389,7 @@ static NSString *YTMUDebugTrimmed(NSString *text, NSUInteger maxChars) {
         return;
     }
     if (indexPath.section != 2) return;
+    if (indexPath.row == (YTMUSingUnlocked() ? 6 : 4)) { [self ytmu_testTapticAB]; return; }
     if (indexPath.row == 4) { YTMUSingDebugPlay(); return; }
     if (indexPath.row == 5) { [self ytmu_exportInstrumental]; return; }
     if (indexPath.row == 3) return; // the Sing switch handles its own tap
@@ -391,6 +402,23 @@ static NSString *YTMUDebugTrimmed(NSString *text, NSUInteger maxChars) {
         return;
     }
     [self ytmu_sendTestLog];
+}
+
+- (void)ytmu_testTapticAB {
+    if (self.tapticABPhase) return;
+    self.tapticABPhase = 3;
+    NSIndexSet *section = [NSIndexSet indexSetWithIndex:2];
+    [self.tableView reloadSections:section withRowAnimation:UITableViewRowAnimationNone];
+    __weak typeof(self) weakSelf = self;
+    YTMUTapticDebugAB(^(NSUInteger phase){
+        weakSelf.tapticABPhase = phase;
+        [weakSelf.tableView reloadSections:section withRowAnimation:UITableViewRowAnimationNone];
+    }, ^(BOOL ok){
+        weakSelf.tapticABPhase = 0;
+        [weakSelf.tableView reloadSections:section withRowAnimation:UITableViewRowAnimationNone];
+        if (!ok && weakSelf.view.window && !weakSelf.presentedViewController)
+            [weakSelf ytmu_alertWithTitle:LOC(@"DEBUG_TAPTIC_AB") message:LOC(@"DEBUG_TAPTIC_AB_FAILED")];
+    });
 }
 
 - (void)ytmu_clearExport {

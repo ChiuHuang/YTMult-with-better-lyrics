@@ -253,3 +253,7 @@
 "DEBUG_SING_PLAY" = "Sing’i şimdi dene";
 "DEBUG_SING_EXPORT" = "Enstrümantal parçanın tamamını kaydet";
 "DEBUG_SING_FAILED" = "Şarkı dışa aktarılamadı.";
+"DEBUG_TAPTIC_AB" = "Yalnızca Taptic ile A/B testi";
+"DEBUG_TAPTIC_AB_A" = "A: Ses düzeyi";
+"DEBUG_TAPTIC_AB_B" = "B: Ritim ve bas";
+"DEBUG_TAPTIC_AB_FAILED" = "İndirilmiş bir şarkıyı çalıp tekrar deneyin.";

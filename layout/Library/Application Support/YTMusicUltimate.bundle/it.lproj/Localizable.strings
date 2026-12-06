@@ -253,3 +253,7 @@
 "DEBUG_SING_PLAY" = "Prova Sing ora";
 "DEBUG_SING_EXPORT" = "Salva l’intera base strumentale";
 "DEBUG_SING_FAILED" = "Impossibile esportare il brano.";
+"DEBUG_TAPTIC_AB" = "Test A/B solo con Taptic";
+"DEBUG_TAPTIC_AB_A" = "A: Volume";
+"DEBUG_TAPTIC_AB_B" = "B: Ritmo e bassi";
+"DEBUG_TAPTIC_AB_FAILED" = "Riproduci un brano scaricato e riprova.";

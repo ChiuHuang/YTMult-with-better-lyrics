@@ -399,3 +399,7 @@
 "DEBUG_SING_PLAY" = "Test Sing now";
 "DEBUG_SING_EXPORT" = "Save full instrumental";
 "DEBUG_SING_FAILED" = "Could not export this song.";
+"DEBUG_TAPTIC_AB" = "Taptic-only A/B test";
+"DEBUG_TAPTIC_AB_A" = "A: Volume";
+"DEBUG_TAPTIC_AB_B" = "B: Beat and bass";
+"DEBUG_TAPTIC_AB_FAILED" = "Play a downloaded song and try again.";

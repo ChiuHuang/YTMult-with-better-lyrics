@@ -523,6 +523,7 @@ void YTMUTestHapticPulse(NSInteger intensity);
 // while normal playback continues (double stream). Play uses the current
 // playback position; Stop kills the motor copy.
 BOOL YTMUTapticSpeakerPlay(void);
+void YTMUTapticDebugAB(void (^progress)(NSUInteger), void (^completion)(BOOL));
 void YTMUTapticRefreshPreferences(void);
 void YTMUTapticSpeakerStop(void);
 BOOL YTMUTapticSpeakerIsActive(void);

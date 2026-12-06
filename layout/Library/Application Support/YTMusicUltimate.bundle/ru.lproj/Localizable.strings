@@ -253,3 +253,7 @@
 "DEBUG_SING_PLAY" = "Проверить Sing";
 "DEBUG_SING_EXPORT" = "Сохранить всю минусовку";
 "DEBUG_SING_FAILED" = "Не удалось экспортировать трек.";
+"DEBUG_TAPTIC_AB" = "Тест A/B только с Taptic";
+"DEBUG_TAPTIC_AB_A" = "A: Громкость";
+"DEBUG_TAPTIC_AB_B" = "B: Ритм и бас";
+"DEBUG_TAPTIC_AB_FAILED" = "Включите скачанный трек и попробуйте снова.";

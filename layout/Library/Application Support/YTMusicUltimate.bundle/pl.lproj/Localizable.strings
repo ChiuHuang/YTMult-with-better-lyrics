@@ -253,3 +253,7 @@
 "DEBUG_SING_PLAY" = "Przetestuj Sing";
 "DEBUG_SING_EXPORT" = "Zapisz cały podkład";
 "DEBUG_SING_FAILED" = "Nie udało się wyeksportować utworu.";
+"DEBUG_TAPTIC_AB" = "Test A/B tylko z Taptic";
+"DEBUG_TAPTIC_AB_A" = "A: Głośność";
+"DEBUG_TAPTIC_AB_B" = "B: Rytm i bas";
+"DEBUG_TAPTIC_AB_FAILED" = "Odtwórz pobrany utwór i spróbuj ponownie.";

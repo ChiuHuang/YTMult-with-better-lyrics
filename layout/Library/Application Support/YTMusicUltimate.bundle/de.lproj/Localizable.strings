@@ -253,3 +253,7 @@
 "DEBUG_SING_PLAY" = "Sing jetzt testen";
 "DEBUG_SING_EXPORT" = "Komplette Instrumentalspur sichern";
 "DEBUG_SING_FAILED" = "Der Titel konnte nicht exportiert werden.";
+"DEBUG_TAPTIC_AB" = "Taptic-A/B-Test ohne Ton";
+"DEBUG_TAPTIC_AB_A" = "A: Lautstärke";
+"DEBUG_TAPTIC_AB_B" = "B: Beat und Bass";
+"DEBUG_TAPTIC_AB_FAILED" = "Spiele einen heruntergeladenen Titel ab und versuche es erneut.";

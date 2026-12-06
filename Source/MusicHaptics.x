@@ -13,6 +13,8 @@
 #import "LyricsShared.h"
 #import "VocalSeparation.h"
 
+static BOOL sTapticABActive, sTapticABPending;
+
 static void YTMUAudioNote(NSString *source, NSString *message) {
     NSLog(@"[%@] %@", source, message);
     YTMUDebugDeviceNoteLog(source, message);
@@ -747,6 +749,7 @@ static NSString *YTMUArtistCredit(NSDictionary *recording) {
 }
 
 - (void)playTransientWithIntensity:(float)intensity sharpness:(float)sharpness {
+    if (sTapticABActive) return;
     [self startEngineIfNeeded];
     if (self.engine && self.isEngineRunning) {
         NSDictionary *hapticDict = @{
@@ -801,6 +804,7 @@ static dispatch_queue_t YTMUTapticConvertQueue(void) {
 }
 
 - (BOOL)acceptsTapticWork {
+    if (sTapticABActive) return NO;
     if ([self.stoppedTapticVid isEqualToString:g_currentVideoID]) return NO;
     self.stoppedTapticVid = nil;
     return [self.manualTapticVid isEqualToString:g_currentVideoID] || (YTMU(@"musicHaptics") && YTMU(@"tapticSpeaker"));
@@ -1247,6 +1251,7 @@ void YTMUTestHapticPulse(NSInteger intensity) {
     [[YTMUMusicHapticsManager sharedInstance] playTransientWithIntensity:fi sharpness:fs];
 }
 BOOL YTMUTapticSpeakerPlay(void) {
+    if (sTapticABActive) return NO;
     YTMUMusicHapticsManager *s = [YTMUMusicHapticsManager sharedInstance];
     NSString *vid = YTMUResolveCurrentVideoID() ?: g_currentVideoID;
     if (vid.length < 5) { YTMUAudioNote(@"taptic", @"Manual play: missing video ID"); return NO; }
@@ -1346,6 +1351,154 @@ void YTMUSingPrepareExport(NSString *vid, NSURL *input, void (^completion)(BOOL)
     dispatch_async(YTMUTapticConvertQueue(), ^{
         BOOL ok = source.length && [MobileFFmpeg executeWithArguments:@[@"-xerror", @"-i", source, @"-vn", @"-ac", @"2", @"-ar", @"44100", @"-c:a", @"pcm_f32le", input.path]] == 0;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{ completion(ok); });
+    });
+}
+
+// Two passes over the exact same decoded excerpt; no audio events are added.
+static CHHapticPattern *YTMUTapticABPattern(NSURL *fileURL, NSError **error) {
+    AVAudioFile *file = [[AVAudioFile alloc] initForReading:fileURL error:error];
+    if (!file || file.processingFormat.sampleRate != 24000 || file.length < 24000 || file.length > 360000) return nil;
+    AVAudioPCMBuffer *buf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:file.processingFormat frameCapacity:(AVAudioFrameCount)file.length];
+    if (![file readIntoBuffer:buf error:error] || !buf.floatChannelData) return nil;
+    const float *pcm = buf.floatChannelData[0];
+    NSMutableArray *events = [NSMutableArray array], *curves = [NSMutableArray array];
+    double length = buf.frameLength / 24000.;
+    for (NSUInteger pass = 0; pass < 2; pass++) {
+        double start = pass ? length+1. : 0.;
+        NSMutableArray *points = [NSMutableArray array];
+        double base = start;
+        float level = 0, low = 0, bass = 0, fast = 0, slow = 0;
+        double lastHit = -1;
+        for (NSUInteger i = 0; i < buf.frameLength; i += 960) {
+            NSUInteger n = MIN((NSUInteger)960, buf.frameLength-i);
+            double energy = 0, bassEnergy = 0, attackEnergy = 0;
+            for (NSUInteger j = 0; j < n; j++) {
+                float x = pcm[i+j];
+                low += .031f*(x-low);  // ~120 Hz low pass
+                bass += .008f*(low-bass);  // remove DC and subsonic drift
+                float band = low-bass, attack = x-low;
+                energy += x*x; bassEnergy += band*band; attackEnergy += attack*attack;
+            }
+            float target = pass ? fminf(.8f, 4.f*sqrt(bassEnergy/n)) : fmin(1.,2.5*sqrt(energy/n));
+            if (!i) level = target;
+            double t = i/24000.;
+            if (!points.count) {
+                base = start+t;
+                [points addObject:[[CHHapticParameterCurveControlPoint alloc] initWithRelativeTime:0 value:level]];
+            }
+            level += (target-level)*(target>level ? .72f : .40f);
+            [points addObject:[[CHHapticParameterCurveControlPoint alloc] initWithRelativeTime:start+(i+n)/24000.-base value:level]];
+            if (points.count == 16 || i+n == buf.frameLength) {
+                [curves addObject:[[CHHapticParameterCurve alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl controlPoints:[points copy] relativeTime:base]];
+                [points removeAllObjects];
+            }
+            // Separate low bass from fast broadband onsets; do not fire on
+            // every loud block or on the file's initial decoder transient.
+            float attack = sqrt(attackEnergy/n);
+            fast += .65f*(attack-fast);
+            slow += .09f*(attack-slow);
+            if (pass && t > .12 && t-lastHit >= .16 && fast > MAX(.018f,1.7f*slow)) {
+                lastHit = t;
+                [events addObject:[[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticTransient parameters:@[
+                    [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:fminf(1.f, .35f+5.f*(fast-slow))],
+                    [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:.9f]] relativeTime:start+t]];
+            }
+            if (i % 240000 == 0) {
+                // Core Haptics continuous events are limited to 10 seconds.
+                [events addObject:[[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous parameters:@[
+                    [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:1.f],
+                    [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:pass ? .2f : .5f]] relativeTime:start+t duration:MIN(10.,length-t)]];
+            }
+        }
+    }
+    return [[CHHapticPattern alloc] initWithEvents:events parameterCurves:curves error:error];
+}
+
+void YTMUTapticDebugAB(void (^progress)(NSUInteger), void (^completion)(BOOL)) {
+    NSString *vid = YTMUResolveCurrentVideoID() ?: g_currentVideoID;
+    NSString *source = YTMULocalAudioPathForVideoID(vid);
+    YTPlayerViewController *controller = g_activePlayer;
+    if (sTapticABPending || !source.length || ![controller respondsToSelector:@selector(currentVideoMediaTime)] ||
+        ![controller respondsToSelector:@selector(pause)] || ![controller respondsToSelector:@selector(play)] ||
+        ![CHHapticEngine capabilitiesForHardware].supportsHaptics) {
+        YTMUAudioNote(@"taptic", @"A/B unavailable: already running, no download, no transport or no haptic hardware");
+        completion(NO); return;
+    }
+    double offset = controller.currentVideoMediaTime;
+    double length = [controller respondsToSelector:@selector(currentVideoTotalMediaTime)] ? controller.currentVideoTotalMediaTime : 0.;
+    if (!isfinite(offset)) { completion(NO); return; }
+    offset = length >= 15. ? MIN(MAX(0.,offset),length-15.) : 0.;
+    sTapticABPending = YES;
+    dispatch_async(YTMUTapticConvertQueue(), ^{
+        NSURL *tmp = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"caf"]];
+        int rc = [MobileFFmpeg executeWithArguments:@[@"-ss",[NSString stringWithFormat:@"%.3f",offset],@"-i",source,@"-t",@"15",@"-vn",@"-ac",@"1",@"-ar",@"24000",@"-c:a",@"pcm_f32le",tmp.path]];
+        NSError *patternError = nil;
+        CHHapticPattern *pattern = rc == 0 ? YTMUTapticABPattern(tmp,&patternError) : nil;
+        [[NSFileManager defaultManager] removeItemAtURL:tmp error:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MPNowPlayingInfoCenter *center = MPNowPlayingInfoCenter.defaultCenter;
+            NSNumber *rate = center.nowPlayingInfo[MPNowPlayingInfoPropertyPlaybackRate];
+            BOOL (^sameTrack)(void) = ^BOOL{
+                return controller == g_activePlayer && [vid isEqualToString:YTMUResolveCurrentVideoID() ?: g_currentVideoID];
+            };
+            if (!pattern || !rate || !sameTrack() || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+                YTMUAudioNote(@"taptic", [NSString stringWithFormat:@"A/B preparation failed: conversion=%d pattern=%d code=%ld rateKnown=%d sameTrack=%d", rc, pattern != nil, (long)patternError.code, rate != nil, sameTrack()]);
+                sTapticABPending = NO; completion(NO); return;
+            }
+            YTMUMusicHapticsManager *manager = YTMUMusicHapticsManager.sharedInstance;
+            NSError *error = nil;
+            CHHapticEngine *engine = [[CHHapticEngine alloc] initAndReturnError:&error];
+            engine.playsHapticsOnly = YES;
+            id<CHHapticAdvancedPatternPlayer> player = [engine createAdvancedPlayerWithPattern:pattern error:&error];
+            if (!player || ![engine startAndReturnError:&error]) {
+                YTMUAudioNote(@"taptic", [NSString stringWithFormat:@"A/B engine failed code=%ld", (long)error.code]);
+                sTapticABPending = NO; completion(NO); return;
+            }
+            sTapticABActive = YES;
+            [manager tapticTeardown];
+            BOOL wasPlaying = rate.doubleValue > 0.;
+            if (wasPlaying) [controller pause];
+            __block NSTimer *timer = nil;
+            __block BOOL finished = NO;
+            void (^finish)(BOOL) = ^(BOOL ok){
+                if (finished) return;
+                finished = YES;
+                [timer invalidate]; timer = nil;
+                player.completionHandler = ^(__unused NSError *ignored){};
+                [player stopAtTime:CHHapticTimeImmediate error:NULL];
+                [engine stopWithCompletionHandler:nil];
+                sTapticABActive = NO;
+                sTapticABPending = NO;
+                NSDictionary *info = center.nowPlayingInfo;
+                if (wasPlaying && sameTrack() && [info[MPNowPlayingInfoPropertyPlaybackRate] doubleValue] == 0.) [controller play];
+                else if (info) [manager tapticHandlePlaybackState:info];
+                YTMUAudioNote(@"taptic", ok ? @"A/B completed" : @"A/B stopped: playback changed or haptics unavailable");
+                completion(ok);
+            };
+            double pauseBy = CACurrentMediaTime()+2.;
+            __block double lastPosition = NAN, started = 0.;
+            __block BOOL showedB = NO;
+            timer = [NSTimer timerWithTimeInterval:.15 repeats:YES block:^(__unused NSTimer *tick){
+                double now = CACurrentMediaTime();
+                NSNumber *currentRate = center.nowPlayingInfo[MPNowPlayingInfoPropertyPlaybackRate];
+                double position = controller.currentVideoMediaTime;
+                if (!sameTrack() || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) { finish(NO); return; }
+                if (!started) {
+                    if (now >= pauseBy) { finish(NO); return; }
+                    BOOL stable = isfinite(position) && fabs(position-lastPosition)<.035;
+                    lastPosition = position;
+                    if (!currentRate || currentRate.doubleValue != 0. || !stable) return;
+                    player.completionHandler = ^(NSError *playError){ dispatch_async(dispatch_get_main_queue(), ^{ finish(playError == nil); }); };
+                    if (![player startAtTime:CHHapticTimeImmediate error:NULL]) { finish(NO); return; }
+                    started = now; progress(1);
+                } else if (!currentRate || currentRate.doubleValue != 0. || fabs(position-lastPosition)>.12 || now-started > pattern.duration+1.) {
+                    finish(NO);
+                } else if (!showedB && now-started >= (pattern.duration+1.)/2.) {
+                    showedB = YES; progress(2);
+                }
+            }];
+            [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+        });
     });
 }
 

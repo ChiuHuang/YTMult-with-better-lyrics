@@ -253,3 +253,7 @@
 "DEBUG_SING_PLAY" = "Sing を今すぐテスト";
 "DEBUG_SING_EXPORT" = "曲全体の伴奏を保存";
 "DEBUG_SING_FAILED" = "この曲を書き出せませんでした。";
+"DEBUG_TAPTIC_AB" = "Taptic だけで A/B テスト";
+"DEBUG_TAPTIC_AB_A" = "A：音量";
+"DEBUG_TAPTIC_AB_B" = "B：ビートと低音";
+"DEBUG_TAPTIC_AB_FAILED" = "ダウンロード済みの曲を再生して再試行してください。";

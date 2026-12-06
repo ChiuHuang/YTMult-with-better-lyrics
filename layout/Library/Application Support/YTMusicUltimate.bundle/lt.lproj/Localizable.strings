@@ -253,3 +253,7 @@
 "DEBUG_SING_PLAY" = "Išbandyti Sing";
 "DEBUG_SING_EXPORT" = "Išsaugoti visą akompanimentą";
 "DEBUG_SING_FAILED" = "Nepavyko eksportuoti dainos.";
+"DEBUG_TAPTIC_AB" = "Taptic A/B bandymas be garso";
+"DEBUG_TAPTIC_AB_A" = "A: Garsumas";
+"DEBUG_TAPTIC_AB_B" = "B: Ritmas ir bosas";
+"DEBUG_TAPTIC_AB_FAILED" = "Paleiskite atsisiųstą dainą ir bandykite dar kartą.";

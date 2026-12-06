@@ -253,3 +253,7 @@
 "DEBUG_SING_PLAY" = "Thử Sing ngay";
 "DEBUG_SING_EXPORT" = "Lưu toàn bộ nhạc nền";
 "DEBUG_SING_FAILED" = "Không thể xuất bài hát này.";
+"DEBUG_TAPTIC_AB" = "Thử A/B chỉ với Taptic";
+"DEBUG_TAPTIC_AB_A" = "A: Âm lượng";
+"DEBUG_TAPTIC_AB_B" = "B: Nhịp và âm trầm";
+"DEBUG_TAPTIC_AB_FAILED" = "Hãy phát một bài hát đã tải xuống rồi thử lại.";

@@ -398,3 +398,7 @@
 "DEBUG_SING_PLAY" = "立即测试 Sing";
 "DEBUG_SING_EXPORT" = "保存整首伴奏";
 "DEBUG_SING_FAILED" = "无法导出这首歌。";
+"DEBUG_TAPTIC_AB" = "仅用 Taptic 播放一段";
+"DEBUG_TAPTIC_AB_A" = "A：音量";
+"DEBUG_TAPTIC_AB_B" = "B：鼓点与低音";
+"DEBUG_TAPTIC_AB_FAILED" = "请播放已下载的歌曲后重试。";

@@ -253,3 +253,7 @@
 "DEBUG_SING_PLAY" = "Probar Sing ahora";
 "DEBUG_SING_EXPORT" = "Guardar la pista instrumental completa";
 "DEBUG_SING_FAILED" = "No se pudo exportar la canción.";
+"DEBUG_TAPTIC_AB" = "Prueba A/B solo con Taptic";
+"DEBUG_TAPTIC_AB_A" = "A: Volumen";
+"DEBUG_TAPTIC_AB_B" = "B: Ritmo y graves";
+"DEBUG_TAPTIC_AB_FAILED" = "Reproduce una canción descargada e inténtalo de nuevo.";

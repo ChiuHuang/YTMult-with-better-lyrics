@@ -253,3 +253,7 @@
 "DEBUG_SING_PLAY" = "ทดสอบ Sing ตอนนี้";
 "DEBUG_SING_EXPORT" = "บันทึกเสียงดนตรีทั้งเพลง";
 "DEBUG_SING_FAILED" = "ส่งออกเพลงนี้ไม่ได้";
+"DEBUG_TAPTIC_AB" = "ทดสอบ A/B ด้วย Taptic เท่านั้น";
+"DEBUG_TAPTIC_AB_A" = "A: ระดับเสียง";
+"DEBUG_TAPTIC_AB_B" = "B: จังหวะและเสียงเบส";
+"DEBUG_TAPTIC_AB_FAILED" = "เล่นเพลงที่ดาวน์โหลดไว้แล้วลองอีกครั้ง";
