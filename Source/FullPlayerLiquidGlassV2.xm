@@ -15,6 +15,9 @@ static BOOL PlayerV2(void){return YTMULGFeatureEnabled(@"fullPlayerV2Enabled");}
 static char kGlassKey;
 static char kAnimatedKey;
 static char kFieldKey;
+static char kGlyphKey;
+static char kSpectrumKey;
+static char kSpectrumLinkKey;
 static const void *kGlass = &kGlassKey;
 static const void *kAnimated = &kAnimatedKey;
 static const void *kField = &kFieldKey;
@@ -104,6 +107,53 @@ static void Enter(UIView*v){if([objc_getAssociatedObject(v,kAnimated)boolValue])
     UIImageView *fieldImage=(UIImageView*)[field viewWithTag:7319];
     if(fieldImage){fieldImage.frame=field.bounds; if(fieldImage.image!=art) fieldImage.image=art;}
     for(CALayer *layer in field.layer.sublayers){ if([layer.name isEqualToString:@"ytmuFieldGradient"]) layer.frame=field.bounds; }
+    // Level-driven spectrum strip along the field's bottom edge. Heights
+    // come from YTMUCurrentAudioLevel (server levels or the live tap peak);
+    // with neither source the bars rest flat instead of animating a fake.
+    UIView *strip = objc_getAssociatedObject(field, &kSpectrumKey);
+    if (!strip) {
+        strip = [[UIView alloc] init];
+        strip.tag = 8577;
+        strip.userInteractionEnabled = NO;
+        [field addSubview:strip];
+        for (NSUInteger i = 0; i < 28; i++) {
+            UIView *bar = [[UIView alloc] init];
+            bar.backgroundColor = [UIColor colorWithWhite:1 alpha:.45];
+            bar.layer.cornerRadius = 1.5;
+            bar.layer.cornerCurve = kCACornerCurveContinuous;
+            [strip addSubview:bar];
+        }
+        objc_setAssociatedObject(field, &kSpectrumKey, strip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!UIAccessibilityIsReduceMotionEnabled()) {
+            CADisplayLink *link = [CADisplayLink displayLinkWithTarget:self selector:@selector(ytmu_spectrumTick:)];
+            [link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+            objc_setAssociatedObject(self.view, &kSpectrumLinkKey, link, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    strip.frame = CGRectMake(16, CGRectGetHeight(field.bounds) - 76, CGRectGetWidth(field.bounds) - 32, 56);
+    strip.hidden = !art;
+}
+%new
+- (void)ytmu_spectrumTick:(CADisplayLink *)link {
+    (void)link;
+    UIView *field = objc_getAssociatedObject(self.view, kField);
+    if (!field || field.hidden) return;
+    UIView *strip = objc_getAssociatedObject(field, &kSpectrumKey);
+    if (!strip || strip.hidden) return;
+    float level = YTMUCurrentAudioLevel();
+    double pos = [g_activePlayer respondsToSelector:@selector(currentVideoMediaTime)] ? [g_activePlayer currentVideoMediaTime] : g_currentPlaybackTime;
+    CGFloat W = CGRectGetWidth(strip.bounds), H = CGRectGetHeight(strip.bounds);
+    NSUInteger n = strip.subviews.count;
+    if (!n || W <= 0 || H <= 0) return;
+    CGFloat slot = W / n;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (NSUInteger i = 0; i < n; i++) {
+        CGFloat shape = .45 + .55 * fabs(sin(pos * 1.7 + i * 1.93));
+        CGFloat h = 3 + (H - 3) * MIN(1.f, level * 1.4f) * shape;
+        strip.subviews[i].frame = CGRectMake(i * slot + slot * .28, H - h, slot * .44, h);
+    }
+    [CATransaction commit];
 }
 %end
 
@@ -208,7 +258,43 @@ static void Enter(UIView*v){if([objc_getAssociatedObject(v,kAnimated)boolValue])
     CGFloat hInk = 0, sInk = 0, bInk = 0;
     UIColor *ink = YTMUSongHue(YTMULGArtworkTint(), &hInk, &sInk, &bInk)
         ? YTMUSongAccent(1.0) : UIColor.whiteColor;
-    for(UIView*v in self.subviews){if(!IsButton(v)||v.hidden||CGRectGetWidth(v.bounds)<34)continue;BOOL play=IsPlay(v);CGFloat d=MIN(CGRectGetWidth(v.bounds),CGRectGetHeight(v.bounds));ApplyGlass(v,v.bounds,d/2,play?.58:.26);UIVisualEffectView*g=objc_getAssociatedObject(v,kGlass);g.contentView.backgroundColor=play?YTMUSongAccent(.26):UIColor.clearColor;if(play)g.layer.borderColor=YTMUSongAccent(.56).CGColor;v.tintColor=ink;ApplyDrop(v,play?.30:.10,play?15:5,play?6:2);}
+    NSMutableArray<UIView *> *btns = [NSMutableArray array];
+    for (UIView *v in self.subviews) { if (!IsButton(v) || v.hidden || CGRectGetWidth(v.bounds) < 34) continue; [btns addObject:v]; }
+    [btns sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) { return a.center.x < b.center.x ? NSOrderedAscending : a.center.x > b.center.x ? NSOrderedDescending : NSOrderedSame; }];
+    UIView *playBtn = nil;
+    for (UIView *v in btns) if (IsPlay(v)) { playBtn = v; break; }
+    for (UIView *v in btns) {
+        BOOL play = playBtn ? (v == playBtn) : IsPlay(v);
+        CGFloat d = MIN(CGRectGetWidth(v.bounds), CGRectGetHeight(v.bounds));
+        ApplyGlass(v, v.bounds, d / 2, play ? .58 : .26);
+        UIVisualEffectView *g = objc_getAssociatedObject(v, kGlass);
+        g.contentView.backgroundColor = play ? YTMUSongAccent(.26) : UIColor.clearColor;
+        if (play) g.layer.borderColor = YTMUSongAccent(.56).CGColor;
+        v.tintColor = ink;
+        ApplyDrop(v, play ? .30 : .10, play ? 15 : 5, play ? 6 : 2);
+        // Vitrine-style glyphs: one consistent SF Symbol set drawn over YT's
+        // own buttons (actions untouched). Play/pause follows YT's label;
+        // prev/next only when the row is exactly the transport trio, so
+        // shuffle/repeat rows keep their stock glyphs.
+        NSString *sym = nil;
+        if (play) {
+            NSString *label = ([v respondsToSelector:@selector(accessibilityLabel)] ? v.accessibilityLabel : nil) ?: @"";
+            sym = [label.lowercaseString containsString:@"pause"] ? @"pause.fill" : @"play.fill";
+        } else if (btns.count == 3 && playBtn) {
+            sym = ([btns indexOfObject:v] < [btns indexOfObject:playBtn]) ? @"backward.fill" : @"forward.fill";
+        }
+        if (sym.length && [v respondsToSelector:@selector(setImage:forState:)] && [v respondsToSelector:@selector(currentImage)]) {
+            UIImage *stored = objc_getAssociatedObject(v, &kGlyphKey);
+            if (((UIButton *)v).currentImage != stored) {
+                UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithFont:[UIFont systemFontOfSize:d * 0.40 weight:UIFontWeightSemibold]];
+                UIImage *img = [[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+                if (img) {
+                    [(UIButton *)v setImage:img forState:UIControlStateNormal];
+                    objc_setAssociatedObject(v, &kGlyphKey, img, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+            }
+        }
+    }
 }
 %end
 
@@ -243,7 +329,7 @@ static char kScrubKnobKey;
 static void YTMUApplyScrubKnob(UIView *scrub, CGPoint center) {
     UIView *knob = objc_getAssociatedObject(scrub, &kScrubKnobKey);
     if (!knob) {
-        knob = [[UIView alloc] initWithFrame:CGRectZero];
+        knob = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12.0, 12.0)];
         knob.layer.cornerRadius = 6.0;
         knob.layer.cornerCurve = kCACornerCurveContinuous;
         knob.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.92];

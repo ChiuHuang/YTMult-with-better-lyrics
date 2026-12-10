@@ -27,6 +27,7 @@
   `Open / pending`: only what is genuinely not done.
 
 Current:
+- `[DONE] ses_player_ui2 | player UI phase 2: SF-symbol transport glyphs over stock buttons (trio-only prev/next), level-driven spectrum strip in the artwork field, scrub knob size fix; gated by the Liquid Glass master, device verification pending.`
 - `[DONE] ses_server_sing_haptics | server upload/queue/separate/stream for Sing stems and Music Haptics events, local/server switches in settings, pause-confirm stem playback, Vitrine-style artwork field; deployed server still needs ffmpeg + YTMU_SING_SEPARATOR_CMD + sing.server_enabled. Device verification pending.`
 - `[DONE] ses_vitrine_sing | researched Vitrine (render-chain Sing, dual CPU/ANE copies, Spotify ISRC, live-analyzer haptics) and drafted server-Sing prototype; awaiting approval, no product code changed.`
 - `[DONE] ses_glass_default | Liquid Glass defaults off and its master gates the full styling stack; saved preferences preserved, ObjC/ObjC++ syntax verified.`
@@ -425,6 +426,7 @@ reader needs.
   real data needs real fixtures (`_extract_video_id` is exactly 11 chars).
 
 ## Done recently (digest — details are in the commit messages, `git show <sha>`)
+- `Player UI phase 2` — transport glyphs follow YT's own play/pause label (prev/next only for the exact trio), spectrum bars use server levels or tap peak and rest flat with neither; the scrub knob finally has a 12pt frame.
 - `Server Sing/Haptics` — paired-device upload to a token+flag-gated job queue (external separator CLI), signed AAC stem URLs with Range, server haptics events scheduled on-device, pause-confirm playback; Vitrine-style artwork field under the glass master. Traps: stream URLs are HMAC-signed (raw token never travels), stem expiry is Unix time, and the deployed container has no ffmpeg/ML runtime until the operator installs them (docs/sing-server.md).
 - `Liquid Glass default` — the existing master now gates all surfaces and seeds off; existing saved values and individual surface selections stay intact.
 - `Taptic A/B` — compare identical excerpts as RMS versus bass and transient onsets; requires a downloaded track. Independent of the Sing AVPlayer match; no audio events or preference changes.

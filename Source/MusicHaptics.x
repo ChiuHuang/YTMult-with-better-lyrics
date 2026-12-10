@@ -1393,6 +1393,26 @@ NSString *YTMUCurrentNowPlayingISRC(void) {
 NSString *YTMUCurrentNowPlayingTitle(void) {
     return [YTMUMusicHapticsManager sharedInstance].currentTitle;
 }
+float YTMUCurrentAudioLevel(void) {
+    // Level for the player spectrum strip: server haptics levels when the
+    // server analyzed this track, else the live audio-tap peak (0 when the
+    // tap has no writer, so the strip rests flat instead of faking motion).
+    YTMUMusicHapticsManager *s = [YTMUMusicHapticsManager sharedInstance];
+    NSArray *levels = s.serverEvents[@"levels"];
+    if ([levels isKindOfClass:[NSArray class]] && levels.count) {
+        double pos = [g_activePlayer respondsToSelector:@selector(currentVideoMediaTime)]
+            ? [g_activePlayer currentVideoMediaTime] : g_currentPlaybackTime;
+        NSUInteger lo = 0, hi = levels.count;
+        while (lo < hi) {
+            NSUInteger mid = (lo + hi) / 2;
+            if ([levels[mid][@"t"] doubleValue] <= pos) lo = mid + 1; else hi = mid;
+        }
+        if (lo > 0) return [levels[lo - 1][@"level"] floatValue];
+        return 0;
+    }
+    float peak = YTMUFloatFromBits(atomic_load_explicit(&YTMUAudioPeakBits, memory_order_relaxed));
+    return MIN(1.0f, peak * 1.65f);
+}
 NSString *YTMUCurrentNowPlayingArtist(void) {
     return [YTMUMusicHapticsManager sharedInstance].currentArtist;
 }
