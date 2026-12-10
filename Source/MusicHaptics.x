@@ -1573,6 +1573,48 @@ static void YTMUSingServerStore(NSString *vid, NSDictionary *urls, double expire
     [[NSUserDefaults standardUserDefaults] setObject:all forKey:kYTMUSingServerStemsKey];
 }
 
+static void YTMUSingServerPoll(NSString *vid, NSString *token, NSUInteger attempts,
+                               void (^progress)(NSString *), void (^completion)(BOOL, NSString *)) {
+    void (^emit)(NSString *) = ^(NSString *state) {
+        if (progress) dispatch_async(dispatch_get_main_queue(), ^{ progress(state); });
+    };
+    void (^finish)(BOOL, NSString *) = ^(BOOL ready, NSString *detail) {
+        if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(ready, detail); });
+    };
+    NSMutableURLRequest *statusReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"%@/api/sing/jobs/%@", YTMUApiBase(), vid]]
+                                                             cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:30];
+    [statusReq setValue:token forHTTPHeaderField:@"X-YTMU-Debug-Token"];
+    [[[NSURLSession sharedSession] dataTaskWithRequest:statusReq completionHandler:^(NSData *sdata, NSURLResponse *sresp, NSError *serror) {
+        NSDictionary *sjson = sdata ? [NSJSONSerialization JSONObjectWithData:sdata options:0 error:nil] : nil;
+        NSString *state = [sjson[@"state"] isKindOfClass:[NSString class]] ? sjson[@"state"] : nil;
+        if ([state isEqualToString:@"ready"]) {
+            NSDictionary *urls = sjson[@"urls"];
+            NSMutableDictionary *absolute = [NSMutableDictionary dictionary];
+            for (NSString *key in @[@"vocals", @"instrumental", @"haptics"]) {
+                NSString *rel = [urls[key] isKindOfClass:[NSString class]] ? urls[key] : nil;
+                if (rel.length) absolute[key] = [[YTMUApiBase() stringByAppendingString:rel] copy];
+            }
+            double expires = [sjson[@"expires_at"] doubleValue] > 0
+                ? [sjson[@"expires_at"] doubleValue]
+                : [[NSDate date] timeIntervalSince1970] + 3600;
+            dispatch_async(dispatch_get_main_queue(), ^{ YTMUSingServerStore(vid, absolute, expires); });
+            YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server job ready vid=%@ duration=%@", vid, sjson[@"duration"]]);
+            emit(@"ready"); finish(YES, @"ready"); return;
+        }
+        if ([state isEqualToString:@"failed"] || attempts > 360) {
+            YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server job failed vid=%@ error=%@", vid, sjson[@"error"] ?: @"timeout"]);
+            emit(@"failed"); finish(NO, @"failed"); return;
+        }
+        double progressValue = [sjson[@"progress"] doubleValue];
+        emit([state isEqualToString:@"queued"] ? @"queued"
+             : [NSString stringWithFormat:@"processing:%.0f", progressValue]);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
+                       dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            YTMUSingServerPoll(vid, token, attempts + 1, progress, completion);
+        });
+    }] resume];
+}
+
 void YTMUSingServerPrepare(void (^progress)(NSString *), void (^completion)(BOOL, NSString *)) {
     void (^emit)(NSString *) = ^(NSString *state) {
         if (progress) dispatch_async(dispatch_get_main_queue(), ^{ progress(state); });
@@ -1632,7 +1674,6 @@ void YTMUSingServerPrepare(void (^progress)(NSString *), void (^completion)(BOOL
         upload.HTTPBody = body;
         [[[NSURLSession sharedSession] dataTaskWithRequest:upload completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
             NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
-            NSDictionary *json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
             if (error || status == 404) {
                 YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server prepare upload rejected status=%ld error=%@", (long)status, error.localizedDescription]);
                 emit(status == 404 ? @"disabled" : @"failed");
@@ -1643,42 +1684,7 @@ void YTMUSingServerPrepare(void (^progress)(NSString *), void (^completion)(BOOL
                 YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server prepare upload failed status=%ld", (long)status]);
                 emit(@"failed"); finish(NO, @"failed"); return;
             }
-            __block NSUInteger attempts = 0;
-            __block void (^poll)(void) = nil;
-            poll = ^{
-                attempts++;
-                NSMutableURLRequest *statusReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"%@/api/sing/jobs/%@", YTMUApiBase(), vid]]
-                                                                         cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:30];
-                [statusReq setValue:token forHTTPHeaderField:@"X-YTMU-Debug-Token"];
-                [[[NSURLSession sharedSession] dataTaskWithRequest:statusReq completionHandler:^(NSData *sdata, NSURLResponse *sresp, NSError *serror) {
-                    NSDictionary *sjson = sdata ? [NSJSONSerialization JSONObjectWithData:sdata options:0 error:nil] : nil;
-                    NSString *state = [sjson[@"state"] isKindOfClass:[NSString class]] ? sjson[@"state"] : nil;
-                    if ([state isEqualToString:@"ready"]) {
-                        NSDictionary *urls = sjson[@"urls"];
-                        NSMutableDictionary *absolute = [NSMutableDictionary dictionary];
-                        for (NSString *key in @[@"vocals", @"instrumental", @"haptics"]) {
-                            NSString *rel = [urls[key] isKindOfClass:[NSString class]] ? urls[key] : nil;
-                            if (rel.length) absolute[key] = [[YTMUApiBase() stringByAppendingString:rel] copy];
-                        }
-                        double expires = [sjson[@"expires_at"] doubleValue] > 0
-                            ? [sjson[@"expires_at"] doubleValue]
-                            : [[NSDate date] timeIntervalSince1970] + 3600;
-                        dispatch_async(dispatch_get_main_queue(), ^{ YTMUSingServerStore(vid, absolute, expires); });
-                        YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server job ready vid=%@ duration=%@", vid, sjson[@"duration"]]);
-                        emit(@"ready"); finish(YES, @"ready"); return;
-                    }
-                    if ([state isEqualToString:@"failed"] || attempts > 360) {
-                        YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server job failed vid=%@ error=%@", vid, sjson[@"error"] ?: @"timeout"]);
-                        emit(@"failed"); finish(NO, @"failed"); return;
-                    }
-                    double progressValue = [sjson[@"progress"] doubleValue];
-                    emit([state isEqualToString:@"queued"] ? @"queued"
-                         : [NSString stringWithFormat:@"processing:%.0f", progressValue]);
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
-                                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), poll);
-                }] resume];
-            };
-            poll();
+            YTMUSingServerPoll(vid, token, 0, progress, completion);
         }] resume];
     });
 }
