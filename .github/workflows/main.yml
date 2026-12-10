@@ -166,13 +166,36 @@ jobs:
         env:
           FILE_FOLDER_ID: ${{ secrets.FILE_FOLDER_ID }}
         run: |
-          UPLOAD_ARGS=(-F "file=@YTMusicUltimate.ipa;type=application/octet-stream")
-          if [ -n "$FILE_FOLDER_ID" ]; then UPLOAD_ARGS+=(-F "folder=$FILE_FOLDER_ID"); fi
-          HTTP_STATUS=$(curl -sSL -X POST https://file.chiuhuang.dev/api/public/upload "${UPLOAD_ARGS[@]}" \
-            --max-time 900 --output mirror-response.txt --write-out '%{http_code}' || true)
-          MIRROR_URL=$(python3 -c "import json; print(json.load(open('mirror-response.txt')).get('download_url',''))" 2>/dev/null || true)
-          if [[ "$HTTP_STATUS" != 2?? || -z "$MIRROR_URL" ]]; then
-            echo "::warning::Asia mirror unavailable (HTTP ${HTTP_STATUS:-request error}); continuing with the GitHub release download"
+          # Chunked upload (llms.txt): the single-POST upload of the ~105MB
+          # IPA from a GitHub runner takes ~2 minutes and dies at the
+          # proxy's ~120s ceiling (HTTP 502, nothing stored). 16MB chunks
+          # each finish in seconds; merge assembles server-side.
+          UPLOAD_ID=$(uuidgen 2>/dev/null || python3 -c 'import uuid; print(uuid.uuid4())')
+          mkdir -p mirror-parts
+          split -b 16M -d -a 3 YTMusicUltimate.ipa mirror-parts/part-
+          TOTAL=$(ls mirror-parts | wc -l | tr -d ' ')
+          HTTP_STATUS=""
+          FAILED=0
+          i=0
+          for part in mirror-parts/part-*; do
+            code=$(curl -sSL -X POST https://file.chiuhuang.dev/api/public/chunk \
+              -F "file_chunk=@$part;type=application/octet-stream" \
+              -F "upload_id=$UPLOAD_ID" -F "index=$i" -F "filename=YTMusicUltimate.ipa" \
+              --max-time 300 --output /dev/null --write-out '%{http_code}' || true)
+            echo "chunk $i: HTTP $code"
+            if [[ "$code" != 2?? ]]; then FAILED=1; break; fi
+            i=$((i + 1))
+          done
+          MIRROR_URL=""
+          if [ "$FAILED" = 0 ]; then
+            PAYLOAD=$(python3 -c "import json,sys; d={'upload_id':sys.argv[1],'filename':'YTMusicUltimate.ipa','total_chunks':int(sys.argv[2])}; d.update({'folder':sys.argv[3]} if len(sys.argv)>3 and sys.argv[3] else {}); print(json.dumps(d))" "$UPLOAD_ID" "$TOTAL" "$FILE_FOLDER_ID")
+            HTTP_STATUS=$(curl -sSL -X POST https://file.chiuhuang.dev/api/public/merge_chunks \
+              -H 'Content-Type: application/json' -d "$PAYLOAD" \
+              --max-time 300 --output mirror-response.txt --write-out '%{http_code}' || true)
+            MIRROR_URL=$(python3 -c "import json; print(json.load(open('mirror-response.txt')).get('download_url',''))" 2>/dev/null || true)
+          fi
+          if [[ "$FAILED" != 0 || "$HTTP_STATUS" != 2?? || -z "$MIRROR_URL" ]]; then
+            echo "::warning::Asia mirror unavailable (chunks failed=$FAILED, HTTP ${HTTP_STATUS:-request error}); continuing with the GitHub release download"
             MIRROR_URL=""
           else
             echo "::notice::Asia mirror: $MIRROR_URL"
