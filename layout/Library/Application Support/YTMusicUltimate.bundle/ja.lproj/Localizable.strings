@@ -257,3 +257,17 @@
 "DEBUG_TAPTIC_AB_A" = "A：音量";
 "DEBUG_TAPTIC_AB_B" = "B：ビートと低音";
 "DEBUG_TAPTIC_AB_FAILED" = "ダウンロード済みの曲を再生して再試行してください。";
+"PROCESSING_LOCAL" = "このiPhone";
+"PROCESSING_SERVER" = "サーバー";
+"MUSIC_HAPTICS_PROCESSING" = "Music Hapticsの処理";
+"SING_PROCESSING" = "Singの処理";
+"SING_SERVER_PREPARE" = "サーバーで準備";
+"SING_SERVER_PREPARE_DESC" = "この曲をサーバーにアップロードして分離します。";
+"SING_SERVER_UPLOADING" = "アップロード中…";
+"SING_SERVER_QUEUED" = "サーバーで待機中";
+"SING_SERVER_PROCESSING_FORMAT" = "処理中… %.0f%%";
+"SING_SERVER_READY" = "サーバーで準備完了";
+"SING_SERVER_FAILED" = "サーバー処理に失敗";
+"SING_SERVER_DISABLED" = "サーバー処理はオフです";
+"SING_SERVER_NEED_SONG" = "まずダウンロード済みの曲を再生";
+"SING_SERVER_NEED_PAIRING" = "まずDebugでこの端末をペアリング";

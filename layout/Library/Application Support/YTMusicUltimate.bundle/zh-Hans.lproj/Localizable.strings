@@ -402,3 +402,17 @@
 "DEBUG_TAPTIC_AB_A" = "A：音量";
 "DEBUG_TAPTIC_AB_B" = "B：鼓点与低音";
 "DEBUG_TAPTIC_AB_FAILED" = "请播放已下载的歌曲后重试。";
+"PROCESSING_LOCAL" = "这台手机";
+"PROCESSING_SERVER" = "服务器";
+"MUSIC_HAPTICS_PROCESSING" = "音乐触觉处理位置";
+"SING_PROCESSING" = "Sing 处理位置";
+"SING_SERVER_PREPARE" = "在服务器准备";
+"SING_SERVER_PREPARE_DESC" = "将这首歌上传到你的服务器分离。";
+"SING_SERVER_UPLOADING" = "上传中…";
+"SING_SERVER_QUEUED" = "已在服务器排队";
+"SING_SERVER_PROCESSING_FORMAT" = "处理中… %.0f%%";
+"SING_SERVER_READY" = "服务器已准备好";
+"SING_SERVER_FAILED" = "服务器处理失败";
+"SING_SERVER_DISABLED" = "服务器处理未启用";
+"SING_SERVER_NEED_SONG" = "请先播放已下载的歌曲";
+"SING_SERVER_NEED_PAIRING" = "请先在 Debug 配对这台设备";

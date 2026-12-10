@@ -180,6 +180,18 @@ def verify_read(token):
     return None
 
 
+def token_hash_for_device(device_id):
+    """Stored token hash for one device, for HMAC-signing URLs that must be
+    handed to a player without ever exposing the raw token."""
+    if not device_id or not isinstance(device_id, str):
+        return None
+    with _LOCK:
+        record = _load()['devices'].get(device_id)
+        if not record or record.get('revoked'):
+            return None
+        return record.get('token_hash') or None
+
+
 def list_devices():
     """Dashboard view. The token hash never leaves this module."""
     with _LOCK:

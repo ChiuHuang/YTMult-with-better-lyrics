@@ -257,3 +257,17 @@
 "DEBUG_TAPTIC_AB_A" = "A: Volumen";
 "DEBUG_TAPTIC_AB_B" = "B: Ritmo y graves";
 "DEBUG_TAPTIC_AB_FAILED" = "Reproduce una canción descargada e inténtalo de nuevo.";
+"PROCESSING_LOCAL" = "Este iPhone";
+"PROCESSING_SERVER" = "Servidor";
+"MUSIC_HAPTICS_PROCESSING" = "Procesamiento de Music Haptics";
+"SING_PROCESSING" = "Procesamiento de Sing";
+"SING_SERVER_PREPARE" = "Preparar en el servidor";
+"SING_SERVER_PREPARE_DESC" = "Sube esta canción a tu servidor para separarla.";
+"SING_SERVER_UPLOADING" = "Subiendo…";
+"SING_SERVER_QUEUED" = "En cola en el servidor";
+"SING_SERVER_PROCESSING_FORMAT" = "Procesando… %.0f%%";
+"SING_SERVER_READY" = "Listo en el servidor";
+"SING_SERVER_FAILED" = "Falló el procesamiento en el servidor";
+"SING_SERVER_DISABLED" = "El procesamiento en el servidor está desactivado";
+"SING_SERVER_NEED_SONG" = "Reproduce primero una canción descargada";
+"SING_SERVER_NEED_PAIRING" = "Empareja este dispositivo en Debug primero";

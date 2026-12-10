@@ -403,3 +403,17 @@
 "DEBUG_TAPTIC_AB_A" = "A: Volume";
 "DEBUG_TAPTIC_AB_B" = "B: Beat and bass";
 "DEBUG_TAPTIC_AB_FAILED" = "Play a downloaded song and try again.";
+"PROCESSING_LOCAL" = "This iPhone";
+"PROCESSING_SERVER" = "Server";
+"MUSIC_HAPTICS_PROCESSING" = "Music Haptics processing";
+"SING_PROCESSING" = "Sing processing";
+"SING_SERVER_PREPARE" = "Prepare on server";
+"SING_SERVER_PREPARE_DESC" = "Uploads this song to your server for separation.";
+"SING_SERVER_UPLOADING" = "Uploading…";
+"SING_SERVER_QUEUED" = "Queued on server";
+"SING_SERVER_PROCESSING_FORMAT" = "Processing… %.0f%%";
+"SING_SERVER_READY" = "Ready on server";
+"SING_SERVER_FAILED" = "Server processing failed";
+"SING_SERVER_DISABLED" = "Server processing is off";
+"SING_SERVER_NEED_SONG" = "Play a downloaded song first";
+"SING_SERVER_NEED_PAIRING" = "Pair this device in Debug first";

@@ -32,3 +32,10 @@ NSString *YTMUSongAudioURL(NSString *videoID);
 void YTMUSingDebugPlay(void);
 void YTMUSingPrepareExport(NSString *vid, NSURL *input, void (^completion)(BOOL));
 BOOL YTMUSingWriteInstrumental(NSURL *input, NSURL *output, YTMUMDXSeparator *separator, double expectedDuration, NSError **error);
+// Server processing (old phones): upload the downloaded song, poll the job,
+// and stream the finished stems back. Implemented in MusicHaptics.x.
+BOOL YTMUSingServerModeEnabled(void);
+BOOL YTMUMusicHapticsServerModeEnabled(void);
+NSString *YTMUSingServerStemURL(NSString *videoID, NSInteger mode);
+NSString *YTMUSingServerHapticsURL(NSString *videoID);
+void YTMUSingServerPrepare(void (^progress)(NSString *state), void (^completion)(BOOL ready, NSString *detail));

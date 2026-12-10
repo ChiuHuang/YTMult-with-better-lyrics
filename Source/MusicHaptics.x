@@ -182,6 +182,16 @@ static NSString *YTMUArtistCredit(NSDictionary *recording) {
 @property (nonatomic, assign) NSInteger tapticLiveWaitingChunk; // chunk we poll for (NSNotFound = none)
 @property (nonatomic, assign) double tapticLiveWaitSince;
 @property (nonatomic, strong) NSMutableSet<NSNumber *> *tapticLiveConverting;
+// Server Music Haptics: events (levels + taps) analyzed on the server,
+// scheduled here against the song position. No local PCM conversion.
+@property (nonatomic, copy) NSDictionary *serverEvents;
+@property (nonatomic, copy) NSString *serverEventsVid;
+@property (nonatomic, strong) id<CHHapticAdvancedPatternPlayer> serverHapticsPlayer;
+@property (nonatomic, assign) NSInteger serverHapticsSegment;
+@property (nonatomic, assign) BOOL serverHapticsLoading;
+@property (nonatomic, assign) BOOL serverHapticsPaused;
+@property (nonatomic, assign) double serverHapticsLastPos;
+@property (nonatomic, assign) double serverHapticsLastAdvanceAt;
 + (instancetype)sharedInstance;
 - (BOOL)isSystemMusicHapticsActive;
 - (void)triggerSyllableHapticWithDuration:(NSTimeInterval)duration;
@@ -202,6 +212,9 @@ static NSString *YTMUArtistCredit(NSDictionary *recording) {
 - (void)tapticRealignTo:(double)offset;
 - (void)tapticTeardown;
 - (void)tapticMonitorTick;
+- (void)serverHapticsTick;
+- (void)serverHapticsStop;
+- (void)loadServerEventsForVid:(NSString *)vid;
 @end
 
 @implementation YTMUMusicHapticsManager
@@ -670,6 +683,7 @@ static NSString *YTMUArtistCredit(NSDictionary *recording) {
 - (void)audioHapticsMonitorTick {
     YTMUSingPlaybackTick();
     [self tapticMonitorTick];
+    [self serverHapticsTick];
     // With the fallback off the audio tap has no consumer -- stop capturing
     // so the 40 Hz timer neither works nor wakes the CPU.
     BOOL shouldCapture = self.currentTitle.length > 0 && YTMU(@"musicHaptics") &&
@@ -805,6 +819,8 @@ static dispatch_queue_t YTMUTapticConvertQueue(void) {
 
 - (BOOL)acceptsTapticWork {
     if (sTapticABActive) return NO;
+    // Server events own the motor for this track; the chunk pipeline stands down.
+    if (YTMUMusicHapticsServerModeEnabled() && YTMUSingServerHapticsURL(g_currentVideoID)) return NO;
     if ([self.stoppedTapticVid isEqualToString:g_currentVideoID]) return NO;
     self.stoppedTapticVid = nil;
     return [self.manualTapticVid isEqualToString:g_currentVideoID] || (YTMU(@"musicHaptics") && YTMU(@"tapticSpeaker"));
@@ -1218,6 +1234,141 @@ static dispatch_queue_t YTMUTapticConvertQueue(void) {
     NSLog(@"[YTMU-Taptic] live motor vid=%@ url ok offset=%.1f", vid, offset);
 }
 
+#pragma mark - Server Music Haptics events
+
+- (void)serverHapticsStop {
+    if (self.serverHapticsPlayer) [self.serverHapticsPlayer stopAtTime:CHHapticTimeImmediate error:nil];
+    self.serverHapticsPlayer = nil;
+    self.serverHapticsSegment = -1;
+    self.serverHapticsPaused = NO;
+}
+
+- (void)loadServerEventsForVid:(NSString *)vid {
+    if (self.serverHapticsLoading || !vid.length) return;
+    NSString *urlString = YTMUSingServerHapticsURL(vid);
+    if (!urlString.length) return;
+    self.serverHapticsLoading = YES;
+    NSURL *url = [NSURL URLWithString:urlString];
+    __weak typeof(self) weakSelf = self;
+    [[[NSURLSession sharedSession] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSDictionary *json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            weakSelf.serverHapticsLoading = NO;
+            if (![json isKindOfClass:[NSDictionary class]]) {
+                YTMUAudioNote(@"taptic", [NSString stringWithFormat:@"Server haptics events unavailable code=%ld", (long)((NSHTTPURLResponse *)response).statusCode]);
+                return;
+            }
+            if ([weakSelf.serverEventsVid isEqualToString:vid]) {
+                weakSelf.serverEvents = json;
+                YTMUAudioNote(@"taptic", [NSString stringWithFormat:@"Server haptics ready taps=%lu levels=%lu",
+                    (unsigned long)[json[@"taps"] count], (unsigned long)[json[@"levels"] count]]);
+            }
+        });
+    }] resume];
+}
+
+- (CHHapticPattern *)serverHapticsPatternForSegment:(NSInteger)segment error:(NSError **)error {
+    NSDictionary *events = self.serverEvents;
+    double duration = [events[@"duration"] doubleValue];
+    double segStart = segment * 10.0;
+    double segLen = MIN(10.0, duration - segStart);
+    if (segLen <= 0) return nil;
+    NSMutableArray *patternEvents = [NSMutableArray arrayWithObject:
+        [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
+            parameters:@[[[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:1.f],
+                         [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:.2f]]
+            relativeTime:0 duration:segLen]];
+    for (NSDictionary *tap in events[@"taps"]) {
+        double t = [tap[@"t"] doubleValue];
+        if (t < segStart || t >= segStart + segLen) continue;
+        [patternEvents addObject:[[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticTransient
+            parameters:@[[[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:[tap[@"intensity"] floatValue]],
+                         [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:[tap[@"sharpness"] floatValue]]]
+            relativeTime:t - segStart]];
+    }
+    NSMutableArray *curves = [NSMutableArray array];
+    NSMutableArray *points = [NSMutableArray array];
+    double curveBase = segStart;
+    for (NSDictionary *level in events[@"levels"]) {
+        double t = [level[@"t"] doubleValue];
+        if (t < segStart || t >= segStart + segLen) continue;
+        if (!points.count) {
+            curveBase = t;
+            [points addObject:[[CHHapticParameterCurveControlPoint alloc] initWithRelativeTime:0 value:[level[@"level"] floatValue]]];
+        }
+        [points addObject:[[CHHapticParameterCurveControlPoint alloc] initWithRelativeTime:t - curveBase value:[level[@"level"] floatValue]]];
+        if (points.count >= 16) {
+            [curves addObject:[[CHHapticParameterCurve alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl controlPoints:[points copy] relativeTime:curveBase - segStart]];
+            [points removeAllObjects];
+        }
+    }
+    if (points.count > 1) {
+        [curves addObject:[[CHHapticParameterCurve alloc] initWithParameterID:CHHapticDynamicParameterIDHapticIntensityControl controlPoints:[points copy] relativeTime:curveBase - segStart]];
+    }
+    return [[CHHapticPattern alloc] initWithEvents:patternEvents parameterCurves:curves error:error];
+}
+
+- (void)serverHapticsTick {
+    if (!YTMUMusicHapticsServerModeEnabled() || !YTMU(@"musicHaptics") || sTapticABActive
+        || [self shouldUseNativeMusicHaptics]) { [self serverHapticsStop]; return; }
+    NSString *vid = g_currentVideoID;
+    if (!vid.length) { [self serverHapticsStop]; return; }
+    if (![vid isEqualToString:self.serverEventsVid]) {
+        [self serverHapticsStop];
+        self.serverEvents = nil;
+        self.serverEventsVid = [vid copy];
+        self.serverHapticsLastPos = -1;
+        self.serverHapticsLastAdvanceAt = CACurrentMediaTime();
+        [self loadServerEventsForVid:vid];
+        return;
+    }
+    if (!self.serverEvents) return;
+    double pos = [g_activePlayer respondsToSelector:@selector(currentVideoMediaTime)]
+        ? [g_activePlayer currentVideoMediaTime] : g_currentPlaybackTime;
+    if (!isfinite(pos) || pos < 0) return;
+    double now = CACurrentMediaTime();
+    if (fabs(pos - self.serverHapticsLastPos) > 0.03) self.serverHapticsLastAdvanceAt = now;
+    self.serverHapticsLastPos = pos;
+    NSInteger segment = (NSInteger)floor(pos / 10.0);
+    if (segment != self.serverHapticsSegment) {
+        [self startEngineIfNeeded];
+        if (!self.isEngineRunning) return;
+        NSError *error = nil;
+        CHHapticPattern *pattern = [self serverHapticsPatternForSegment:segment error:&error];
+        if (!pattern) {
+            if (segment == 0 || segment % 6 == 0)
+                YTMUAudioNote(@"taptic", [NSString stringWithFormat:@"Server haptics segment %ld unavailable code=%ld", (long)segment, (long)error.code]);
+            return;
+        }
+        if (self.tapticLiveMode) [self tapticTeardown];
+        [self.serverHapticsPlayer stopAtTime:CHHapticTimeImmediate error:nil];
+        id<CHHapticAdvancedPatternPlayer> player = [self.engine createAdvancedPlayerWithPattern:pattern error:&error];
+        if (!player || error) { YTMUAudioNote(@"taptic", [NSString stringWithFormat:@"Server haptics player failed code=%ld", (long)error.code]); return; }
+        player.completionHandler = ^(__unused NSError *ignored) {};
+        double intra = pos - segment * 10.0;
+        self.serverHapticsPlayer = player;
+        self.serverHapticsSegment = segment;
+        self.serverHapticsPaused = NO;
+        if (![player startAtTime:CHHapticTimeImmediate error:&error]
+            || (intra > 0.05 && ![player seekToOffset:intra error:&error])) {
+            YTMUAudioNote(@"taptic", [NSString stringWithFormat:@"Server haptics start failed segment=%ld code=%ld", (long)segment, (long)error.code]);
+            [self serverHapticsStop];
+            return;
+        }
+        if (segment == 0 || segment % 6 == 0)
+            YTMUAudioNote(@"taptic", [NSString stringWithFormat:@"Server haptics segment=%ld time=%.2f", (long)segment, pos]);
+    } else if (self.serverHapticsPlayer) {
+        BOOL paused = (now - self.serverHapticsLastAdvanceAt > 0.35);
+        if (paused && !self.serverHapticsPaused) {
+            [self.serverHapticsPlayer pauseAtTime:CHHapticTimeImmediate error:nil];
+            self.serverHapticsPaused = YES;
+        } else if (!paused && self.serverHapticsPaused) {
+            [self.serverHapticsPlayer resumeAtTime:CHHapticTimeImmediate error:nil];
+            self.serverHapticsPaused = NO;
+        }
+    }
+}
+
 @end
 
 // ---- Public functions ----
@@ -1351,6 +1502,164 @@ void YTMUSingPrepareExport(NSString *vid, NSURL *input, void (^completion)(BOOL)
     dispatch_async(YTMUTapticConvertQueue(), ^{
         BOOL ok = source.length && [MobileFFmpeg executeWithArguments:@[@"-xerror", @"-i", source, @"-vn", @"-ac", @"2", @"-ar", @"44100", @"-c:a", @"pcm_f32le", input.path]] == 0;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{ completion(ok); });
+    });
+}
+
+// ---- Server processing (Sing stems + Music Haptics events) ----
+// The phone uploads the downloaded song (or re-downloads the keyed stream
+// with ffmpeg, decode-only), polls the job, and stores the signed stem
+// URLs locally. Playback of those URLs lives in VocalPlayerProbe.x (Sing)
+// and serverHapticsTick above (Music Haptics).
+static NSString *const kYTMUSingServerStemsKey = @"YTMUSingServerStems";
+
+static NSDictionary *YTMUProcessingDict(void) {
+    NSDictionary *d = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"YTMUltimate"];
+    return [d isKindOfClass:[NSDictionary class]] ? d : @{};
+}
+
+BOOL YTMUSingServerModeEnabled(void) {
+    return [YTMUProcessingDict()[@"singProcessingServer"] boolValue];
+}
+
+BOOL YTMUMusicHapticsServerModeEnabled(void) {
+    return [YTMUProcessingDict()[@"musicHapticsProcessingServer"] boolValue];
+}
+
+static NSDictionary *YTMUSingServerEntry(NSString *vid) {
+    if (!vid.length) return nil;
+    NSDictionary *all = [[NSUserDefaults standardUserDefaults] dictionaryForKey:kYTMUSingServerStemsKey];
+    NSDictionary *entry = [all isKindOfClass:[NSDictionary class]] ? all[vid] : nil;
+    if (![entry isKindOfClass:[NSDictionary class]]) return nil;
+    if ([entry[@"expires"] doubleValue] < [[NSDate date] timeIntervalSince1970]) return nil;
+    return entry;
+}
+
+NSString *YTMUSingServerStemURL(NSString *videoID, NSInteger mode) {
+    NSDictionary *entry = YTMUSingServerEntry(videoID);
+    NSString *url = (mode == YTMUVocalSeparationModeVocalOnly) ? entry[@"vocals"] : entry[@"instrumental"];
+    return [url isKindOfClass:[NSString class]] && url.length ? url : nil;
+}
+
+NSString *YTMUSingServerHapticsURL(NSString *videoID) {
+    NSString *url = YTMUSingServerEntry(videoID)[@"haptics"];
+    return [url isKindOfClass:[NSString class]] && url.length ? url : nil;
+}
+
+static void YTMUSingServerStore(NSString *vid, NSDictionary *urls, double expires) {
+    NSMutableDictionary *all = [[[NSUserDefaults standardUserDefaults] dictionaryForKey:kYTMUSingServerStemsKey] mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSMutableDictionary *entry = [urls mutableCopy] ?: [NSMutableDictionary dictionary];
+    entry[@"expires"] = @(expires);
+    all[vid] = entry;
+    [[NSUserDefaults standardUserDefaults] setObject:all forKey:kYTMUSingServerStemsKey];
+}
+
+void YTMUSingServerPrepare(void (^progress)(NSString *), void (^completion)(BOOL, NSString *)) {
+    void (^emit)(NSString *) = ^(NSString *state) {
+        if (progress) dispatch_async(dispatch_get_main_queue(), ^{ progress(state); });
+    };
+    void (^finish)(BOOL, NSString *) = ^(BOOL ready, NSString *detail) {
+        if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(ready, detail); });
+    };
+    NSString *vid = YTMUResolveCurrentVideoID() ?: g_currentVideoID;
+    if (vid.length != 11) {
+        YTMUAudioNote(@"sing", @"Server prepare skipped: no video ID");
+        emit(@"need_song"); finish(NO, @"need_song"); return;
+    }
+    if (YTMUSingServerStemURL(vid, YTMUVocalSeparationModeBackgroundOnly)) {
+        emit(@"ready"); finish(YES, @"ready"); return;
+    }
+    NSString *token = YTMUDebugDeviceToken();
+    if (!token.length) {
+        YTMUAudioNote(@"sing", @"Server prepare skipped: device is not paired");
+        emit(@"need_pairing"); finish(NO, @"need_pairing"); return;
+    }
+    NSString *source = YTMULocalAudioPathForVideoID(vid) ?: YTMUSongAudioURL(vid);
+    if (!source.length) {
+        YTMUAudioNote(@"sing", @"Server prepare skipped: no local file or keyed stream");
+        emit(@"need_song"); finish(NO, @"need_song"); return;
+    }
+    double duration = [g_activePlayer respondsToSelector:@selector(currentVideoTotalMediaTime)]
+        ? [g_activePlayer currentVideoTotalMediaTime] : 0;
+    emit(@"uploading");
+    YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server prepare vid=%@ source=%@", vid,
+        YTMULocalAudioPathForVideoID(vid).length ? @"download" : @"stream"]);
+    dispatch_async(YTMUTapticConvertQueue(), ^{
+        NSURL *tmp = [[NSURL fileURLWithPath:NSTemporaryDirectory()]
+            URLByAppendingPathComponent:[[NSUUID UUID].UUIDString stringByAppendingPathExtension:@"m4a"]];
+        int rc = [MobileFFmpeg executeWithArguments:@[@"-xerror", @"-i", source, @"-vn",
+            @"-ac", @"2", @"-ar", @"44100", @"-c:a", @"aac", @"-b:a", @"192k", tmp.path]];
+        NSData *audio = (rc == 0) ? [NSData dataWithContentsOfURL:tmp] : nil;
+        [[NSFileManager defaultManager] removeItemAtURL:tmp error:nil];
+        if (!audio.length) {
+            YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server prepare encode failed rc=%d", rc]);
+            emit(@"failed"); finish(NO, @"failed"); return;
+        }
+        NSString *boundary = [NSString stringWithFormat:@"YTMU-%@", NSUUID.UUID.UUIDString];
+        NSMutableData *body = [NSMutableData data];
+        void (^field)(NSString *, NSString *) = ^(NSString *name, NSString *value) {
+            [body appendData:[[NSString stringWithFormat:@"--%@\r\nContent-Disposition: form-data; name=\"%@\"\r\n\r\n%@\r\n", boundary, name, value] dataUsingEncoding:NSUTF8StringEncoding]];
+        };
+        field(@"video_id", vid);
+        field(@"duration", [NSString stringWithFormat:@"%.1f", duration]);
+        [body appendData:[[NSString stringWithFormat:@"--%@\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"%@.m4a\"\r\nContent-Type: audio/mp4\r\n\r\n", boundary, vid] dataUsingEncoding:NSUTF8StringEncoding]];
+        [body appendData:audio];
+        [body appendData:[[NSString stringWithFormat:@"\r\n--%@--\r\n", boundary] dataUsingEncoding:NSUTF8StringEncoding]];
+        NSMutableURLRequest *upload = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"%@/api/sing/jobs", YTMUApiBase()]]
+                                                            cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:600];
+        upload.HTTPMethod = @"POST";
+        [upload setValue:[NSString stringWithFormat:@"multipart/form-data; boundary=%@", boundary] forHTTPHeaderField:@"Content-Type"];
+        [upload setValue:token forHTTPHeaderField:@"X-YTMU-Debug-Token"];
+        upload.HTTPBody = body;
+        [[[NSURLSession sharedSession] dataTaskWithRequest:upload completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+            NSDictionary *json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+            if (error || status == 404) {
+                YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server prepare upload rejected status=%ld error=%@", (long)status, error.localizedDescription]);
+                emit(status == 404 ? @"disabled" : @"failed");
+                finish(NO, status == 404 ? @"disabled" : @"failed");
+                return;
+            }
+            if (status >= 400) {
+                YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server prepare upload failed status=%ld", (long)status]);
+                emit(@"failed"); finish(NO, @"failed"); return;
+            }
+            __block NSUInteger attempts = 0;
+            __block void (^poll)(void) = nil;
+            poll = ^{
+                attempts++;
+                NSMutableURLRequest *statusReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"%@/api/sing/jobs/%@", YTMUApiBase(), vid]]
+                                                                         cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:30];
+                [statusReq setValue:token forHTTPHeaderField:@"X-YTMU-Debug-Token"];
+                [[[NSURLSession sharedSession] dataTaskWithRequest:statusReq completionHandler:^(NSData *sdata, NSURLResponse *sresp, NSError *serror) {
+                    NSDictionary *sjson = sdata ? [NSJSONSerialization JSONObjectWithData:sdata options:0 error:nil] : nil;
+                    NSString *state = [sjson[@"state"] isKindOfClass:[NSString class]] ? sjson[@"state"] : nil;
+                    if ([state isEqualToString:@"ready"]) {
+                        NSDictionary *urls = sjson[@"urls"];
+                        NSMutableDictionary *absolute = [NSMutableDictionary dictionary];
+                        for (NSString *key in @[@"vocals", @"instrumental", @"haptics"]) {
+                            NSString *rel = [urls[key] isKindOfClass:[NSString class]] ? urls[key] : nil;
+                            if (rel.length) absolute[key] = [[YTMUApiBase() stringByAppendingString:rel] copy];
+                        }
+                        double expires = [sjson[@"expires_at"] doubleValue] > 0
+                            ? [sjson[@"expires_at"] doubleValue]
+                            : [[NSDate date] timeIntervalSince1970] + 3600;
+                        dispatch_async(dispatch_get_main_queue(), ^{ YTMUSingServerStore(vid, absolute, expires); });
+                        YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server job ready vid=%@ duration=%@", vid, sjson[@"duration"]]);
+                        emit(@"ready"); finish(YES, @"ready"); return;
+                    }
+                    if ([state isEqualToString:@"failed"] || attempts > 360) {
+                        YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server job failed vid=%@ error=%@", vid, sjson[@"error"] ?: @"timeout"]);
+                        emit(@"failed"); finish(NO, @"failed"); return;
+                    }
+                    double progressValue = [sjson[@"progress"] doubleValue];
+                    emit([state isEqualToString:@"queued"] ? @"queued"
+                         : [NSString stringWithFormat:@"processing:%.0f", progressValue]);
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
+                                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), poll);
+                }] resume];
+            };
+            poll();
+        }] resume];
     });
 }
 

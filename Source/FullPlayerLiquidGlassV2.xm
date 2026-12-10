@@ -14,8 +14,10 @@ static BOOL PlayerV2(void){return YTMULGFeatureEnabled(@"fullPlayerV2Enabled");}
 // an error, and the whole file died at :7 before a single hook was installed.
 static char kGlassKey;
 static char kAnimatedKey;
+static char kFieldKey;
 static const void *kGlass = &kGlassKey;
 static const void *kAnimated = &kAnimatedKey;
+static const void *kField = &kFieldKey;
 
 // SONG-GLASS, second attempt. The first attempt here was a constant (magenta
 // border, violet shadow) that read as hot pink on Midnight Future's blue and
@@ -85,7 +87,24 @@ static void Enter(UIView*v){if([objc_getAssociatedObject(v,kAnimated)boolValue])
 // here -- a second full interface is a duplicate-definition error.
 %hook YTMNowPlayingViewController
 - (void)viewDidAppear:(BOOL)a{%orig;if(PlayerV2())Enter(self.view);}
-- (void)viewDidLayoutSubviews{%orig;if(!PlayerV2()||CGRectGetWidth(self.view.bounds)<300)return;self.view.backgroundColor=UIColor.clearColor;[self.view setOpaque:NO];ClearRoot(self.view,0);}
+- (void)viewDidLayoutSubviews{%orig;if(!PlayerV2()||CGRectGetWidth(self.view.bounds)<300)return;self.view.backgroundColor=UIColor.clearColor;[self.view setOpaque:NO];ClearRoot(self.view,0);
+    // Vitrine-style artwork field: the cover itself, softened, fills the
+    // player behind every control. One view, created once; the image only
+    // swaps when the cached artwork pointer changes.
+    UIView *field=objc_getAssociatedObject(self.view,kField);
+    UIImage *art=YTMULGCurrentArtwork();
+    if(!field){
+        field=[[UIView alloc]init]; field.userInteractionEnabled=NO; field.clipsToBounds=YES; field.alpha=.5;
+        UIImageView *iv=[[UIImageView alloc]init]; iv.contentMode=UIViewContentModeScaleAspectFill; iv.clipsToBounds=YES; iv.tag=7319; [field addSubview:iv];
+        CAGradientLayer *grad=[CAGradientLayer layer]; grad.colors=@[(id)[UIColor colorWithWhite:0 alpha:.05].CGColor,(id)[UIColor colorWithWhite:0 alpha:.55].CGColor]; grad.locations=@[@.35,@1]; grad.name=@"ytmuFieldGradient"; [field.layer addSublayer:grad];
+        [self.view insertSubview:field atIndex:0];
+        objc_setAssociatedObject(self.view,kField,field,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    field.frame=self.view.bounds; field.hidden=!art;
+    UIImageView *fieldImage=(UIImageView*)[field viewWithTag:7319];
+    if(fieldImage){fieldImage.frame=field.bounds; if(fieldImage.image!=art) fieldImage.image=art;}
+    for(CALayer *layer in field.layer.sublayers){ if([layer.name isEqualToString:@"ytmuFieldGradient"]) layer.frame=field.bounds; }
+}
 %end
 
 @interface YTMPlayerHeaderView:UIView@end
@@ -109,13 +128,13 @@ static void Enter(UIView*v){if([objc_getAssociatedObject(v,kAnimated)boolValue])
     %orig;if(!PlayerV2()||CGRectGetWidth(self.bounds)<300)return;
     self.backgroundColor=UIColor.clearColor;self.contentView.backgroundColor=UIColor.clearColor;self.contentView.opaque=NO;self.clipsToBounds=NO;
     NSMutableArray*queue=[NSMutableArray arrayWithObject:self.contentView];
-    while(queue.count){UIView*v=queue.firstObject;[queue removeObjectAtIndex:0];[queue addObjectsFromArray:v.subviews];if(IsArtwork(v)&&CGRectGetWidth(v.bounds)>=240&&CGRectGetHeight(v.bounds)>=240){v.layer.cornerRadius=28;v.layer.cornerCurve=kCACornerCurveContinuous;v.layer.masksToBounds=YES;v.layer.borderWidth=.8;v.layer.borderColor=[UIColor colorWithWhite:1 alpha:.22].CGColor;ApplyDrop(v.superview,.30,24,12);
+    while(queue.count){UIView*v=queue.firstObject;[queue removeObjectAtIndex:0];[queue addObjectsFromArray:v.subviews];if(IsArtwork(v)&&CGRectGetWidth(v.bounds)>=240&&CGRectGetHeight(v.bounds)>=240){v.layer.cornerRadius=MIN(34.,MAX(28.,CGRectGetWidth(v.bounds)*.075));v.layer.cornerCurve=kCACornerCurveContinuous;v.layer.masksToBounds=YES;v.layer.borderWidth=.8;v.layer.borderColor=[UIColor colorWithWhite:1 alpha:.22].CGColor;ApplyDrop(v.superview,.30,24,12);
         // LANDSCAPE CROP: in landscape the artwork mount is 16:9 while the
         // album cover is 1:1, and YT letterboxes it -- black (or the ambient
         // ambient-tint fill) bars stick out around the square art. AspectFill
         // crops instead of fitting; when the aspects already match (every
         // portrait square mount) fill and fit are identical, so this is a
-        // landscape-only difference and needs no orientation check.</think><tool_call>edit<arg_key>newString</arg_key><arg_value>    while(queue.count){UIView*v=queue.firstObject;[queue removeObjectAtIndex:0];[queue addObjectsFromArray:v.subviews];if(IsArtwork(v)&&CGRectGetWidth(v.bounds)>=240&&CGRectGetHeight(v.bounds)>=240){v.layer.cornerRadius=28;v.layer.cornerCurve=kCACornerCurveContinuous;v.layer.masksToBounds=YES;v.layer.borderWidth=.8;v.layer.borderColor=[UIColor colorWithWhite:1 alpha:.22].CGColor;ApplyDrop(v.superview,.30,24,12);
+        // landscape-only difference and needs no orientation check.</think><tool_call>edit<arg_key>newString</arg_key><arg_value>    while(queue.count){UIView*v=queue.firstObject;[queue removeObjectAtIndex:0];[queue addObjectsFromArray:v.subviews];if(IsArtwork(v)&&CGRectGetWidth(v.bounds)>=240&&CGRectGetHeight(v.bounds)>=240){v.layer.cornerRadius=MIN(34.,MAX(28.,CGRectGetWidth(v.bounds)*.075));v.layer.cornerCurve=kCACornerCurveContinuous;v.layer.masksToBounds=YES;v.layer.borderWidth=.8;v.layer.borderColor=[UIColor colorWithWhite:1 alpha:.22].CGColor;ApplyDrop(v.superview,.30,24,12);
         // LANDSCAPE CROP: in landscape the artwork mount is 16:9 while the
         // album cover is 1:1, and YT letterboxes the fit -- black (or YT's
         // ambient tint) bars stick out around the square art. AspectFill
@@ -129,7 +148,7 @@ static void Enter(UIView*v){if([objc_getAssociatedObject(v,kAnimated)boolValue])
         // background paint WITHOUT masksToBounds, so this must not set
         // clipping here -- the drop shadow lives on these views and a clip
         // would amputate it.
-        for(UIView*base=v.superview;base&&base!=self.contentView&&base!=self;base=base.superview){base.layer.cornerRadius=28;base.layer.cornerCurve=kCACornerCurveContinuous;}}}
+        for(UIView*base=v.superview;base&&base!=self.contentView&&base!=self;base=base.superview){base.layer.cornerRadius=MIN(34.,MAX(28.,CGRectGetWidth(v.bounds)*.075));base.layer.cornerCurve=kCACornerCurveContinuous;}}}
 }
 %end
 

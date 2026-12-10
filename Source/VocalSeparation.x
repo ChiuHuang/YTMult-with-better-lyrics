@@ -63,7 +63,7 @@ BOOL YTMUSingUnlocked(void) {
     // audio stage is attached: vocals-only, original, background-only.
     self.vocalVolume = _selectedMode == YTMUVocalSeparationModeBackgroundOnly ? 0.0f : 1.0f;
     self.backgroundVolume = _selectedMode == YTMUVocalSeparationModeVocalOnly ? 0.0f : 1.0f;
-    if (changed && nextMode != YTMUVocalSeparationModeNormal && YTMUSingUnlocked() && !YTMUSingStreamIsActive())
+    if (changed && nextMode != YTMUVocalSeparationModeNormal && YTMUSingUnlocked() && !YTMUSingServerModeEnabled() && !YTMUSingStreamIsActive())
         YTMUSingStreamSetActive(YES);
     if (changed) YTMUSingPlaybackTick();
     if (changed) [[NSNotificationCenter defaultCenter] postNotificationName:YTMUVocalSeparationModeDidChange object:self];

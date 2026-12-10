@@ -257,3 +257,17 @@
 "DEBUG_TAPTIC_AB_A" = "A: Garsumas";
 "DEBUG_TAPTIC_AB_B" = "B: Ritmas ir bosas";
 "DEBUG_TAPTIC_AB_FAILED" = "Paleiskite atsisiųstą dainą ir bandykite dar kartą.";
+"PROCESSING_LOCAL" = "Šis iPhone";
+"PROCESSING_SERVER" = "Serveris";
+"MUSIC_HAPTICS_PROCESSING" = "Music Haptics apdorojimas";
+"SING_PROCESSING" = "Sing apdorojimas";
+"SING_SERVER_PREPARE" = "Paruošti serveryje";
+"SING_SERVER_PREPARE_DESC" = "Įkelia šią dainą atskyrimui į tavo serverį.";
+"SING_SERVER_UPLOADING" = "Įkeliama…";
+"SING_SERVER_QUEUED" = "Laukia serveryje";
+"SING_SERVER_PROCESSING_FORMAT" = "Apdorojama… %.0f%%";
+"SING_SERVER_READY" = "Paruošta serveryje";
+"SING_SERVER_FAILED" = "Nepavyko apdoroti serveryje";
+"SING_SERVER_DISABLED" = "Serverio apdorojimas išjungtas";
+"SING_SERVER_NEED_SONG" = "Pirma paleisk atsisiųstą dainą";
+"SING_SERVER_NEED_PAIRING" = "Pirma susiek šį įrenginį Debug";

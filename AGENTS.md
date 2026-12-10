@@ -27,6 +27,8 @@
   `Open / pending`: only what is genuinely not done.
 
 Current:
+- `[DONE] ses_server_sing_haptics | server upload/queue/separate/stream for Sing stems and Music Haptics events, local/server switches in settings, pause-confirm stem playback, Vitrine-style artwork field; deployed server still needs ffmpeg + YTMU_SING_SEPARATOR_CMD + sing.server_enabled. Device verification pending.`
+- `[DONE] ses_vitrine_sing | researched Vitrine (render-chain Sing, dual CPU/ANE copies, Spotify ISRC, live-analyzer haptics) and drafted server-Sing prototype; awaiting approval, no product code changed.`
 - `[DONE] ses_glass_default | Liquid Glass defaults off and its master gates the full styling stack; saved preferences preserved, ObjC/ObjC++ syntax verified.`
 - `[DONE] ses_taptic_ab | added haptics-only A/B with downloaded audio, pause confirmation and transport restore; local syntax and 14 locales checked, device test pending.`
 - `[DONE] ses_sing_match | device export verified; live test blocked before mute, new player snapshots distinguish no candidates, state/clock rejection and ambiguity; needs paired device rerun.`
@@ -423,6 +425,7 @@ reader needs.
   real data needs real fixtures (`_extract_video_id` is exactly 11 chars).
 
 ## Done recently (digest — details are in the commit messages, `git show <sha>`)
+- `Server Sing/Haptics` — paired-device upload to a token+flag-gated job queue (external separator CLI), signed AAC stem URLs with Range, server haptics events scheduled on-device, pause-confirm playback; Vitrine-style artwork field under the glass master. Traps: stream URLs are HMAC-signed (raw token never travels), stem expiry is Unix time, and the deployed container has no ffmpeg/ML runtime until the operator installs them (docs/sing-server.md).
 - `Liquid Glass default` — the existing master now gates all surfaces and seeds off; existing saved values and individual surface selections stay intact.
 - `Taptic A/B` — compare identical excerpts as RMS versus bass and transient onsets; requires a downloaded track. Independent of the Sing AVPlayer match; no audio events or preference changes.
 - `Sing match diagnostics` — report candidate state and both clocks without relaxing mute eligibility. Device `V6TEcoNUmc8` reached 91.02s with cached stereo input but no match.

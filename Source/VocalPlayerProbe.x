@@ -25,6 +25,118 @@ static double YTMUSingVideoTime(void) {
     return [g_activePlayer respondsToSelector:@selector(currentVideoMediaTime)] ? [g_activePlayer currentVideoMediaTime] : g_currentPlaybackTime;
 }
 
+// Server Sing playback: the original player is paused (confirmed by a
+// stable position), one AVPlayer streams the server stem, and seeks or a
+// play press on the original realign it. Normal mode restores the original.
+static AVPlayer *sRemote;
+static NSString *sRemoteVid, *sRemoteStatus;
+static NSInteger sRemoteMode = -1;
+static BOOL sRemotePausedByUs;
+static double sRemotePausePos, sRemotePauseAt, sRemoteStartPos, sRemoteStartAt;
+static double sRemoteLastYTPos = -1, sRemoteLastYTAt;
+
+static void YTMURemoteStop(BOOL resume) {
+    BOOL sameTrack = [sRemoteVid isEqualToString:g_currentVideoID];
+    if (sRemote) [sRemote pause];
+    sRemote = nil;
+    sRemoteVid = nil;
+    sRemoteMode = -1;
+    if (resume && sameTrack && sRemotePausedByUs && [g_activePlayer respondsToSelector:@selector(play)])
+        [g_activePlayer play];
+    sRemotePausedByUs = NO;
+}
+
+static void YTMURemoteStatus(NSString *state, double position, double drift) {
+    if ([sRemoteStatus isEqualToString:state]) return;
+    sRemoteStatus = state;
+    YTMUDebugDeviceNoteLog(@"sing", [NSString stringWithFormat:@"%@ mode=%ld time=%.2f drift=%.3f server=1", state, (long)sRemoteMode, position, drift]);
+}
+
+static BOOL YTMUSingServerTick(void) {
+    YTMUVocalSeparationManager *mgr = [YTMUVocalSeparationManager sharedInstance];
+    NSInteger mode = sTestVid ? sTestMode : mgr.selectedMode;
+    NSString *vid = g_currentVideoID;
+    NSString *urlString = nil;
+    if (YTMUSingUnlocked() && YTMUSingServerModeEnabled()
+        && mode != YTMUVocalSeparationModeNormal && vid.length == 11)
+        urlString = YTMUSingServerStemURL(vid, mode);
+    if (!urlString) {
+        if (sRemote || sRemotePausedByUs) {
+            YTMURemoteStop(YES);
+            YTMURemoteStatus(@"Original restored (server)", YTMUSingVideoTime(), 0);
+        }
+        return NO;
+    }
+    sMode = mode;
+    if (sRemote && (![sRemoteVid isEqualToString:vid] || sRemoteMode != mode)) YTMURemoteStop(YES);
+    double now = CACurrentMediaTime();
+    double yt = YTMUSingVideoTime();
+    if (!isfinite(yt)) return YES;
+    if (!sRemote) {
+        BOOL advancing = sRemoteLastYTPos >= 0 && fabs(yt - sRemoteLastYTPos) > 0.05 && now - sRemoteLastYTAt < 1.0;
+        sRemoteLastYTPos = yt;
+        sRemoteLastYTAt = now;
+        if (!sRemotePausedByUs) {
+            if (!advancing) { YTMURemoteStatus(@"Waiting for playback (server)", yt, 0); return YES; }
+            if (![g_activePlayer respondsToSelector:@selector(pause)]) return NO;
+            [g_activePlayer pause];
+            sRemotePausedByUs = YES;
+            sRemotePausePos = yt;
+            sRemotePauseAt = now;
+            YTMURemoteStatus(@"Pausing original (server)", yt, 0);
+            return YES;
+        }
+        if (fabs(yt - sRemotePausePos) > 0.5) { sRemotePausePos = yt; sRemotePauseAt = now; return YES; }
+        if (now - sRemotePauseAt < 0.3) return YES;
+        NSURL *url = [NSURL URLWithString:urlString];
+        if (!url) return YES;
+        sRemote = [AVPlayer playerWithURL:url];
+        sRemoteVid = [vid copy];
+        sRemoteMode = mode;
+        sRemoteStartPos = MAX(0., yt);
+        sRemoteStartAt = now;
+        sRemotePausePos = yt;
+        [sRemote seekToTime:CMTimeMakeWithSeconds(MAX(0., yt), NSEC_PER_SEC)];
+        [sRemote play];
+        YTMURemoteStatus(@"Server stem playing; original paused", yt, 0);
+        return YES;
+    }
+    double remotePos = CMTimeGetSeconds(sRemote.currentTime);
+    double remoteDur = sRemote.currentItem ? CMTimeGetSeconds(sRemote.currentItem.duration) : NAN;
+    if (isfinite(remoteDur) && remoteDur > 0 && isfinite(remotePos) && remotePos >= remoteDur - 0.2) {
+        YTMURemoteStop(YES);
+        YTMURemoteStatus(@"Server stem ended; original resumed", yt, 0);
+        return YES;
+    }
+    if (fabs(yt - sRemotePausePos) > 0.5) {
+        [sRemote seekToTime:CMTimeMakeWithSeconds(MAX(0., yt), NSEC_PER_SEC)];
+        sRemotePausePos = yt;
+        sRemoteStartPos = MAX(0., yt);
+        sRemoteStartAt = now;
+        YTMURemoteStatus(@"Server stem realigned to seek", yt, 0);
+    }
+    NSDictionary *info = MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo;
+    if ([info[MPNowPlayingInfoPropertyPlaybackRate] doubleValue] > 0
+        && [g_activePlayer respondsToSelector:@selector(pause)]) {
+        double p = YTMUSingVideoTime();
+        [g_activePlayer pause];
+        sRemotePausePos = p;
+        [sRemote seekToTime:CMTimeMakeWithSeconds(MAX(0., p), NSEC_PER_SEC)];
+        sRemoteStartPos = MAX(0., p);
+        sRemoteStartAt = now;
+        YTMURemoteStatus(@"Server stem realigned after play", p, 0);
+    }
+    if (sRemote.currentItem.status == AVPlayerItemStatusReadyToPlay
+        && sRemote.timeControlStatus != AVPlayerTimeControlStatusPlaying) [sRemote play];
+    double expected = sRemoteStartPos + (now - sRemoteStartAt);
+    double drift = remotePos - expected;
+    if (isfinite(drift) && fabs(drift) > 0.35) {
+        [sRemote seekToTime:CMTimeMakeWithSeconds(MAX(0., expected), NSEC_PER_SEC)];
+        YTMURemoteStatus(@"Server stem realigned (drift)", expected, drift);
+    }
+    return YES;
+}
+
 static void YTMUSingNoteCandidates(AVPlayer *match, NSUInteger passing, double yt, double duration) {
     double now = CACurrentMediaTime();
     if (!sTestVid || now < sTestNextPlayerLog) return;
@@ -131,6 +243,7 @@ void YTMUSingPlaybackTick(void) {
         YTMUDebugDeviceNoteLog(@"sing", sTestDeadline ? @"Debug test finished" : @"Debug test ended before stem start");
         sTestVid=nil;
     }
+    if (YTMUSingServerTick()) return;
     if (!sTrack && !YTMUSingStreamIsActive()) return;
     YTMUVocalSeparationManager *mgr = [YTMUVocalSeparationManager sharedInstance];
     NSString *vid = g_currentVideoID;

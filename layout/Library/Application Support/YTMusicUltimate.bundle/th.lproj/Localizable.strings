@@ -257,3 +257,17 @@
 "DEBUG_TAPTIC_AB_A" = "A: ระดับเสียง";
 "DEBUG_TAPTIC_AB_B" = "B: จังหวะและเสียงเบส";
 "DEBUG_TAPTIC_AB_FAILED" = "เล่นเพลงที่ดาวน์โหลดไว้แล้วลองอีกครั้ง";
+"PROCESSING_LOCAL" = "iPhone เครื่องนี้";
+"PROCESSING_SERVER" = "เซิร์ฟเวอร์";
+"MUSIC_HAPTICS_PROCESSING" = "การประมวลผล Music Haptics";
+"SING_PROCESSING" = "การประมวลผล Sing";
+"SING_SERVER_PREPARE" = "เตรียมบนเซิร์ฟเวอร์";
+"SING_SERVER_PREPARE_DESC" = "อัปโหลดเพลงนี้ไปยังเซิร์ฟเวอร์ของคุณเพื่อแยกเสียง";
+"SING_SERVER_UPLOADING" = "กำลังอัปโหลด…";
+"SING_SERVER_QUEUED" = "อยู่ในคิวบนเซิร์ฟเวอร์";
+"SING_SERVER_PROCESSING_FORMAT" = "กำลังประมวลผล… %.0f%%";
+"SING_SERVER_READY" = "พร้อมบนเซิร์ฟเวอร์";
+"SING_SERVER_FAILED" = "การประมวลผลบนเซิร์ฟเวอร์ล้มเหลว";
+"SING_SERVER_DISABLED" = "ปิดการประมวลผลบนเซิร์ฟเวอร์อยู่";
+"SING_SERVER_NEED_SONG" = "เล่นเพลงที่ดาวน์โหลดไว้ก่อน";
+"SING_SERVER_NEED_PAIRING" = "จับคู่เครื่องนี้ใน Debug ก่อน";

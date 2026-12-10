@@ -257,3 +257,17 @@
 "DEBUG_TAPTIC_AB_A" = "A: Ses düzeyi";
 "DEBUG_TAPTIC_AB_B" = "B: Ritim ve bas";
 "DEBUG_TAPTIC_AB_FAILED" = "İndirilmiş bir şarkıyı çalıp tekrar deneyin.";
+"PROCESSING_LOCAL" = "Bu iPhone";
+"PROCESSING_SERVER" = "Sunucu";
+"MUSIC_HAPTICS_PROCESSING" = "Music Haptics işleme";
+"SING_PROCESSING" = "Sing işleme";
+"SING_SERVER_PREPARE" = "Sunucuda hazırla";
+"SING_SERVER_PREPARE_DESC" = "Bu şarkıyı ayırma için sunucuna yükler.";
+"SING_SERVER_UPLOADING" = "Yükleniyor…";
+"SING_SERVER_QUEUED" = "Sunucuda sırada";
+"SING_SERVER_PROCESSING_FORMAT" = "İşleniyor… %.0f%%";
+"SING_SERVER_READY" = "Sunucuda hazır";
+"SING_SERVER_FAILED" = "Sunucu işlemi başarısız";
+"SING_SERVER_DISABLED" = "Sunucu işleme kapalı";
+"SING_SERVER_NEED_SONG" = "Önce indirilmiş bir şarkı çal";
+"SING_SERVER_NEED_PAIRING" = "Önce bu cihazı Debug’da eşleştir";

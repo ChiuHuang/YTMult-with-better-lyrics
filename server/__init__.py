@@ -32,6 +32,7 @@ from . import retranslate  # noqa: F401
 from . import routes_library  # noqa: F401
 from . import routes_ai  # noqa: F401
 from . import routes_debug  # noqa: F401  (OTP-gated debug device capture)
+from . import routes_sing  # noqa: F401  (token-gated server Sing jobs)
 
 def main():
     from .app import SERVER_INSTANCE_ID, SERVER_START_TS, SERVER_LOG_FILE, CRASH_LOG_FILE

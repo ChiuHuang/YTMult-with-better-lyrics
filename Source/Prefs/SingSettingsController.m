@@ -9,6 +9,10 @@
 @property (nonatomic, strong) UILabel *downloadStatusLabel;
 @property (nonatomic, strong) NSURLSessionDownloadTask *activeDownloadTask;
 @property (nonatomic, copy)   NSString *downloadStatusText;
+@property (nonatomic, copy)   NSString *singServerStatusText;
+@property (nonatomic, copy)   NSString *hapticsServerStatusText;
+@property (nonatomic, assign) BOOL singServerBusy;
+@property (nonatomic, assign) BOOL hapticsServerBusy;
 @property (nonatomic, strong) NSTimer *refreshTimer;
 @end
 
@@ -62,8 +66,8 @@
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     // Sing is unfinished: empty section until unlocked from Debug.
-    if (section == 0) return 5; // toggle + intensity + fallback + taptic speaker + taptic test
-    if (section == 1) return YTMUSingUnlocked() ? 2 : 0; // sing toggle + model download
+    if (section == 0) return 7; // toggle + intensity + fallback + taptic speaker + taptic test + processing + server prepare
+    if (section == 1) return YTMUSingUnlocked() ? ([self singServerMode] ? 3 : 4) : 0; // sing toggle + processing + server prepare (+ model download)
     if (section == 2) return 4; // Now Playing, ISRC, System Haptics, Test Motor
     return 0;
 }
@@ -174,6 +178,35 @@
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
             return cell;
         }
+
+        if (indexPath.row == 5) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"hapticsProcessingCell"];
+            cell.textLabel.text = LOC(@"MUSIC_HAPTICS_PROCESSING");
+            cell.textLabel.adjustsFontSizeToFitWidth = YES;
+            cell.detailTextLabel.text = LOC(@"SING_SERVER_PREPARE_DESC");
+            cell.detailTextLabel.numberOfLines = 0;
+            cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+            cell.accessoryView = [self processingControlServer:[self hapticsServerMode] identifier:@"hapticsProcessing"];
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            return cell;
+        }
+
+        if (indexPath.row == 6) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"hapticsServerPrepCell"];
+            cell.textLabel.text = LOC(@"SING_SERVER_PREPARE");
+            cell.textLabel.textColor = [UIColor systemBlueColor];
+            cell.textLabel.adjustsFontSizeToFitWidth = YES;
+            cell.detailTextLabel.text = self.hapticsServerStatusText ?: LOC(@"SING_SERVER_PREPARE_DESC");
+            cell.detailTextLabel.numberOfLines = 0;
+            cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+            if (self.hapticsServerBusy) {
+                UIActivityIndicatorView *activity = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+                [activity startAnimating];
+                cell.accessoryView = activity;
+            }
+            return cell;
+        }
     }
 
     // ---- Section 1: Sing / Vocal Separation ----
@@ -187,19 +220,49 @@
             cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
 
             BOOL modelReady = [self isSingModelReady];
+            BOOL serverMode = [self singServerMode];
 
             ABCSwitch *sw = [[NSClassFromString(@"ABCSwitch") alloc] init];
             sw.onTintColor = [UIColor colorWithRed:30.0/255.0 green:150.0/255.0 blue:245.0/255.0 alpha:1.0];
             [sw addTarget:self action:@selector(toggleSingSwitch:) forControlEvents:UIControlEventValueChanged];
-            sw.on = modelReady && [YTMUVocalSeparationManager sharedInstance].isSingEnabled;
-            sw.enabled = modelReady;
-            sw.alpha = modelReady ? 1.0 : 0.4;
+            sw.on = [YTMUVocalSeparationManager sharedInstance].selectedMode != YTMUVocalSeparationModeNormal && (modelReady || serverMode);
+            sw.enabled = modelReady || serverMode;
+            sw.alpha = (modelReady || serverMode) ? 1.0 : 0.4;
             cell.accessoryView = sw;
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
             return cell;
         }
 
         if (indexPath.row == 1) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"singProcessingCell"];
+            cell.textLabel.text = LOC(@"SING_PROCESSING");
+            cell.textLabel.adjustsFontSizeToFitWidth = YES;
+            cell.detailTextLabel.text = LOC(@"SING_SERVER_PREPARE_DESC");
+            cell.detailTextLabel.numberOfLines = 0;
+            cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+            cell.accessoryView = [self processingControlServer:[self singServerMode] identifier:@"singProcessing"];
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            return cell;
+        }
+
+        if (indexPath.row == 2) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"singServerPrepCell"];
+            cell.textLabel.text = LOC(@"SING_SERVER_PREPARE");
+            cell.textLabel.textColor = [UIColor systemBlueColor];
+            cell.textLabel.adjustsFontSizeToFitWidth = YES;
+            cell.detailTextLabel.text = self.singServerStatusText ?: LOC(@"SING_SERVER_PREPARE_DESC");
+            cell.detailTextLabel.numberOfLines = 0;
+            cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+            if (self.singServerBusy) {
+                UIActivityIndicatorView *activity = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+                [activity startAnimating];
+                cell.accessoryView = activity;
+            }
+            return cell;
+        }
+
+        if (indexPath.row == 3) {
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"singDownloadCell"];
             BOOL modelReady = [self isSingModelReady];
             BOOL modelLoading = [YTMUVocalSeparationManager sharedInstance].isModelLoading;
@@ -298,7 +361,15 @@
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
 
-    if (indexPath.section == 1 && indexPath.row == 1) {
+    if (indexPath.section == 0 && indexPath.row == 6) {
+        [self prepareServerProcessingForHaptics:YES];
+    }
+
+    if (indexPath.section == 1 && indexPath.row == 2) {
+        [self prepareServerProcessingForHaptics:NO];
+    }
+
+    if (indexPath.section == 1 && indexPath.row == 3) {
         if (![self isSingModelReady] && self.activeDownloadTask == nil) {
             YTMUVocalSeparationManager *manager = [YTMUVocalSeparationManager sharedInstance];
             if (manager.hasModelOnDisk) {
@@ -341,6 +412,79 @@
     return [[YTMUVocalSeparationManager sharedInstance] modelPackagePath];
 }
 
+- (BOOL)singServerMode {
+    NSDictionary *d = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"YTMUltimate"];
+    return [d[@"singProcessingServer"] boolValue];
+}
+
+- (BOOL)hapticsServerMode {
+    NSDictionary *d = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"YTMUltimate"];
+    return [d[@"musicHapticsProcessingServer"] boolValue];
+}
+
+- (UISegmentedControl *)processingControlServer:(BOOL)server identifier:(NSString *)identifier {
+    UISegmentedControl *ctrl = [[UISegmentedControl alloc] initWithItems:@[LOC(@"PROCESSING_LOCAL"), LOC(@"PROCESSING_SERVER")]];
+    ctrl.selectedSegmentIndex = server ? 1 : 0;
+    ctrl.accessibilityIdentifier = identifier;
+    [ctrl addTarget:self action:@selector(processingSegmentChanged:) forControlEvents:UIControlEventValueChanged];
+    return ctrl;
+}
+
+- (void)processingSegmentChanged:(UISegmentedControl *)sender {
+    BOOL server = sender.selectedSegmentIndex == 1;
+    BOOL sing = [sender.accessibilityIdentifier isEqualToString:@"singProcessing"];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:[defaults dictionaryForKey:@"YTMUltimate"]];
+    d[sing ? @"singProcessingServer" : @"musicHapticsProcessingServer"] = @(server);
+    [defaults setObject:d forKey:@"YTMUltimate"];
+    if (sing) {
+        YTMUSingPlaybackTick();
+        [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:1]
+                      withRowAnimation:UITableViewRowAnimationAutomatic];
+    } else {
+        YTMUTapticRefreshPreferences();
+        [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:0]
+                      withRowAnimation:UITableViewRowAnimationAutomatic];
+    }
+}
+
+- (NSString *)serverStatusTextForState:(NSString *)state {
+    if (!state.length) return LOC(@"SING_SERVER_PREPARE_DESC");
+    if ([state isEqualToString:@"uploading"]) return LOC(@"SING_SERVER_UPLOADING");
+    if ([state isEqualToString:@"queued"]) return LOC(@"SING_SERVER_QUEUED");
+    if ([state isEqualToString:@"ready"]) return LOC(@"SING_SERVER_READY");
+    if ([state isEqualToString:@"failed"]) return LOC(@"SING_SERVER_FAILED");
+    if ([state isEqualToString:@"disabled"]) return LOC(@"SING_SERVER_DISABLED");
+    if ([state isEqualToString:@"need_song"]) return LOC(@"SING_SERVER_NEED_SONG");
+    if ([state isEqualToString:@"need_pairing"]) return LOC(@"SING_SERVER_NEED_PAIRING");
+    if ([state hasPrefix:@"processing:"]) {
+        double pct = [[state substringFromIndex:11] doubleValue];
+        return [NSString stringWithFormat:LOC(@"SING_SERVER_PROCESSING_FORMAT"), pct];
+    }
+    return state;
+}
+
+- (void)prepareServerProcessingForHaptics:(BOOL)haptics {
+    if (haptics ? self.hapticsServerBusy : self.singServerBusy) return;
+    if (haptics) self.hapticsServerBusy = YES; else self.singServerBusy = YES;
+    NSUInteger section = haptics ? 0 : 1;
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:section]
+                  withRowAnimation:UITableViewRowAnimationNone];
+    __weak typeof(self) weakSelf = self;
+    YTMUSingServerPrepare(^(NSString *state) {
+        NSString *text = [weakSelf serverStatusTextForState:state];
+        if (haptics) weakSelf.hapticsServerStatusText = text; else weakSelf.singServerStatusText = text;
+        [weakSelf.tableView reloadSections:[NSIndexSet indexSetWithIndex:section]
+                              withRowAnimation:UITableViewRowAnimationNone];
+    }, ^(BOOL ready, NSString *detail) {
+        if (haptics) weakSelf.hapticsServerBusy = NO; else weakSelf.singServerBusy = NO;
+        NSString *text = [weakSelf serverStatusTextForState:ready ? @"ready" : detail];
+        if (haptics) weakSelf.hapticsServerStatusText = text; else weakSelf.singServerStatusText = text;
+        [weakSelf.tableView reloadSections:[NSIndexSet indexSetWithIndex:section]
+                              withRowAnimation:UITableViewRowAnimationNone];
+    });
+}
+
 - (BOOL)isSingModelReady {
     return [YTMUVocalSeparationManager sharedInstance].isModelReady;
 }
@@ -348,7 +492,7 @@
 - (void)startModelDownload {
     self.activeDownloadTask = nil;
     self.downloadStatusText = @"Starting download...";
-    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:1 inSection:1]]
+    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:3 inSection:1]]
                           withRowAnimation:UITableViewRowAnimationAutomatic];
 
     NSURL *url = [NSURL URLWithString:@"https://chiuhuang.dev/mdx23c_instvoc_hq"];
@@ -365,7 +509,7 @@
                 weakSelf.activeDownloadTask = nil;
                 weakSelf.downloadStatusText = [NSString stringWithFormat:@"Download failed: %@", error.localizedDescription];
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    [weakSelf.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:1 inSection:1]]
+                    [weakSelf.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:3 inSection:1]]
                                               withRowAnimation:UITableViewRowAnimationAutomatic];
                     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LOC(@"SING_DOWNLOAD_FAILED")
                                                                                    message:error.localizedDescription
@@ -378,7 +522,7 @@
 
             weakSelf.downloadStatusText = @"Extracting model files...";
             dispatch_async(dispatch_get_main_queue(), ^{
-                [weakSelf.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:1 inSection:1]]
+                [weakSelf.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:3 inSection:1]]
                                           withRowAnimation:UITableViewRowAnimationNone];
             });
 
@@ -427,7 +571,7 @@
     self.activeDownloadTask = task;
     [task resume];
 
-    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:1 inSection:1]]
+    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:3 inSection:1]]
                           withRowAnimation:UITableViewRowAnimationAutomatic];
 }
 

@@ -257,3 +257,17 @@
 "DEBUG_TAPTIC_AB_A" = "A: Âm lượng";
 "DEBUG_TAPTIC_AB_B" = "B: Nhịp và âm trầm";
 "DEBUG_TAPTIC_AB_FAILED" = "Hãy phát một bài hát đã tải xuống rồi thử lại.";
+"PROCESSING_LOCAL" = "iPhone này";
+"PROCESSING_SERVER" = "Máy chủ";
+"MUSIC_HAPTICS_PROCESSING" = "Xử lý Music Haptics";
+"SING_PROCESSING" = "Xử lý Sing";
+"SING_SERVER_PREPARE" = "Chuẩn bị trên máy chủ";
+"SING_SERVER_PREPARE_DESC" = "Tải bài này lên máy chủ của bạn để tách.";
+"SING_SERVER_UPLOADING" = "Đang tải lên…";
+"SING_SERVER_QUEUED" = "Đang xếp hàng trên máy chủ";
+"SING_SERVER_PROCESSING_FORMAT" = "Đang xử lý… %.0f%%";
+"SING_SERVER_READY" = "Đã sẵn sàng trên máy chủ";
+"SING_SERVER_FAILED" = "Xử lý trên máy chủ thất bại";
+"SING_SERVER_DISABLED" = "Xử lý trên máy chủ đang tắt";
+"SING_SERVER_NEED_SONG" = "Hãy phát một bài đã tải xuống trước";
+"SING_SERVER_NEED_PAIRING" = "Ghép nối thiết bị này trong Debug trước";

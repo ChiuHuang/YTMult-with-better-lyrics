@@ -257,3 +257,17 @@
 "DEBUG_TAPTIC_AB_A" = "أ: مستوى الصوت";
 "DEBUG_TAPTIC_AB_B" = "ب: الإيقاع والجهير";
 "DEBUG_TAPTIC_AB_FAILED" = "شغّل أغنية مُنزّلة وحاول مجددًا.";
+"PROCESSING_LOCAL" = "هذا الآيفون";
+"PROCESSING_SERVER" = "الخادم";
+"MUSIC_HAPTICS_PROCESSING" = "معالجة Music Haptics";
+"SING_PROCESSING" = "معالجة Sing";
+"SING_SERVER_PREPARE" = "التحضير على الخادم";
+"SING_SERVER_PREPARE_DESC" = "يرفع هذه الأغنية إلى خادمك لفصلها.";
+"SING_SERVER_UPLOADING" = "جارٍ الرفع…";
+"SING_SERVER_QUEUED" = "في الانتظار على الخادم";
+"SING_SERVER_PROCESSING_FORMAT" = "جارٍ المعالجة… %.0f%%";
+"SING_SERVER_READY" = "جاهز على الخادم";
+"SING_SERVER_FAILED" = "فشلت المعالجة على الخادم";
+"SING_SERVER_DISABLED" = "المعالجة على الخادم متوقفة";
+"SING_SERVER_NEED_SONG" = "شغّل أغنية مُنزّلة أولاً";
+"SING_SERVER_NEED_PAIRING" = "اقرن هذا الجهاز من Debug أولاً";

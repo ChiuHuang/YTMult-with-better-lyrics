@@ -236,6 +236,18 @@ _SCHEMA = [
                  'requests that already work. Anything else reads as cubey.'),
     },
     {
+        'key': 'sing.server_enabled',
+        'type': 'bool',
+        'default': False,
+        'group': 'sing',
+        'scope': 'server',
+        'label': 'Server Sing / Music Haptics processing',
+        'desc': ('Allows paired devices to upload one downloaded song for '
+                 'server-side separation (vocals + instrumental stems) and '
+                 'haptics-event generation. Off by default: enabling it also '
+                 'needs ffmpeg and YTMU_SING_SEPARATOR_CMD on the host.'),
+    },
+    {
         'key': 'upload_logs',
         'type': 'bool',
         'default': True,
