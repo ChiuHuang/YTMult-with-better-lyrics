@@ -83,7 +83,19 @@ static BOOL KeepBg(NSString*n){return [n hasPrefix:@"YTMGradientScrim"]||[n hasP
 // children and cleared their backgroundColor, so the bar went transparent and
 // the full player showed no progress bar at all. Same for a Slider.
 static void ClearRoot(UIView*r,NSInteger d){if(!r||d>7)return;for(UIView*v in r.subviews){NSString*n=NSStringFromClass(v.class);if((v.tag>=7318&&v.tag<=7321)||KeepBg(n))continue;if([v isKindOfClass:UIVisualEffectView.class])continue;if([n containsString:@"Slider"]||[n containsString:@"Scrubber"])continue;if(!IsArtwork(v)&&![v isKindOfClass:UILabel.class]&&!IsButton(v)){v.backgroundColor=UIColor.clearColor;v.opaque=NO;}ClearRoot(v,d+1);}}
-static void Enter(UIView*v){if([objc_getAssociatedObject(v,kAnimated)boolValue])return;objc_setAssociatedObject(v,kAnimated,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);if(UIAccessibilityIsReduceMotionEnabled())return;v.alpha=0;v.transform=CGAffineTransformMakeScale(.975,.975);[UIView animateWithDuration:.38 delay:0 usingSpringWithDamping:.84 initialSpringVelocity:.22 options:0 animations:^{v.alpha=1;v.transform=CGAffineTransformIdentity;}completion:nil];}
+static void Enter(UIView*v){
+    if([objc_getAssociatedObject(v,kAnimated)boolValue])return;
+    objc_setAssociatedObject(v,kAnimated,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if(UIAccessibilityIsReduceMotionEnabled())return;
+    v.alpha=0;v.transform=CGAffineTransformMakeScale(.975,.975);
+    [UIView animateWithDuration:.38 delay:0 usingSpringWithDamping:.84 initialSpringVelocity:.22 options:0 animations:^{v.alpha=1;v.transform=CGAffineTransformIdentity;}completion:nil];
+    // The cover pops in a beat behind the sheet (Vitrine's morph rest pose):
+    // scale .9 + half alpha springing to full, so the eye lands on the art.
+    NSMutableArray *stack=[NSMutableArray arrayWithObject:v];
+    UIView *artwork=nil;
+    while(stack.count){UIView *u=stack.lastObject;[stack removeLastObject];if([u isKindOfClass:UIImageView.class]&&((UIImageView*)u).image&&CGRectGetWidth(u.bounds)>=240){artwork=u;break;}[stack addObjectsFromArray:u.subviews];}
+    if(artwork){artwork.transform=CGAffineTransformMakeScale(.9,.9);artwork.alpha=.5;[UIView animateWithDuration:.5 delay:.05 usingSpringWithDamping:.82 initialSpringVelocity:.3 options:UIViewAnimationOptionAllowUserInteraction animations:^{artwork.transform=CGAffineTransformIdentity;artwork.alpha=1;}completion:nil];}
+}
 
 // YTMNowPlayingViewController's interface arrives via LyricsShared.h's stub
 // header import (Headers/YTMNowPlayingViewController.h); do not re-declare it
@@ -99,6 +111,13 @@ static void Enter(UIView*v){if([objc_getAssociatedObject(v,kAnimated)boolValue])
     if(!field){
         field=[[UIView alloc]init]; field.userInteractionEnabled=NO; field.clipsToBounds=YES; field.alpha=.5;
         UIImageView *iv=[[UIImageView alloc]init]; iv.contentMode=UIViewContentModeScaleAspectFill; iv.clipsToBounds=YES; iv.tag=7319; [field addSubview:iv];
+        if(!UIAccessibilityIsReduceMotionEnabled()){
+            CABasicAnimation *drift=[CABasicAnimation animationWithKeyPath:@"transform.scale"];
+            drift.fromValue=@1.0; drift.toValue=@1.08; drift.duration=24;
+            drift.autoreverses=YES; drift.repeatCount=HUGE_VALF;
+            drift.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            [iv.layer addAnimation:drift forKey:@"ytmuFieldDrift"];
+        }
         CAGradientLayer *grad=[CAGradientLayer layer]; grad.colors=@[(id)[UIColor colorWithWhite:0 alpha:.05].CGColor,(id)[UIColor colorWithWhite:0 alpha:.55].CGColor]; grad.locations=@[@.35,@1]; grad.name=@"ytmuFieldGradient"; [field.layer addSublayer:grad];
         [self.view insertSubview:field atIndex:0];
         objc_setAssociatedObject(self.view,kField,field,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -198,7 +217,25 @@ static void Enter(UIView*v){if([objc_getAssociatedObject(v,kAnimated)boolValue])
         // background paint WITHOUT masksToBounds, so this must not set
         // clipping here -- the drop shadow lives on these views and a clip
         // would amputate it.
-        for(UIView*base=v.superview;base&&base!=self.contentView&&base!=self;base=base.superview){base.layer.cornerRadius=MIN(34.,MAX(28.,CGRectGetWidth(v.bounds)*.075));base.layer.cornerCurve=kCACornerCurveContinuous;}}}
+        for(UIView*base=v.superview;base&&base!=self.contentView&&base!=self;base=base.superview){base.layer.cornerRadius=MIN(34.,MAX(28.,CGRectGetWidth(v.bounds)*.075));base.layer.cornerCurve=kCACornerCurveContinuous;}
+        // Carousel depth: the centered page sits full-size, neighbours
+        // shrink and dim as they leave center (Vitrine's cover rest).
+        {
+            UIView *cvw = self.superview;
+            while (cvw && ![cvw isKindOfClass:[UICollectionView class]]) cvw = cvw.superview;
+            CGFloat dist = 0;
+            if (cvw) {
+                UICollectionView *cv = (UICollectionView *)cvw;
+                CGRect f = [cv convertRect:self.frame fromView:self.superview];
+                CGFloat visMid = cv.contentOffset.x + CGRectGetWidth(cv.bounds) / 2;
+                dist = MIN(1., fabs(CGRectGetMidX(f) - visMid) / MAX(1., CGRectGetWidth(cv.bounds) / 2));
+            }
+            CGFloat ar = CGRectGetWidth(v.bounds) / MAX(1., CGRectGetHeight(v.bounds));
+            if (ar > .8 && ar < 1.25) {
+                v.transform = CGAffineTransformMakeScale(1 - .06 * dist, 1 - .06 * dist);
+                v.alpha = 1 - .25 * dist;
+            }
+        }}}
 }
 %end
 
