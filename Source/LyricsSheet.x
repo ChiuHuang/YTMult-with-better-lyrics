@@ -4,6 +4,7 @@
 // would miss every key here and return the key name itself.
 #import "Headers/Localization.h"
 #import "YTMUVisualStyle.h"
+#import "YTMULiquidGlassPreferences.h"
 
 // Provider candidates cache, keyed by video ID, PROCESS-lifetime, not
 // per-VC: the old per-instance property died with the lyrics window, so
@@ -6869,26 +6870,87 @@ static void __attribute__((unused)) YTMUAttemptFallbackPresent(NSString *resolve
         return;
     }
 
-    sendDebugLog(@"[MUSIC] Presenting fallback YTMULyricsViewController bottom sheet");
+    // Merged page (Vitine-style): in portrait with the lyrics glass on, the
+    // fallback presentation is a FULLSCREEN page instead of a bottom sheet,
+    // and the player's cover expands into it (snapshot morph below). The
+    // sheet detents/grabber and the landscape auto-fullscreen are untouched;
+    // lyrics glass off restores the stock sheet exactly.
+    BOOL mergedFullscreen = !YTMUIsInterfaceLandscape() && YTMULGFeatureEnabled(@"lyricsV2Enabled");
+    sendDebugLog(mergedFullscreen ? @"[MUSIC] Presenting merged fullscreen lyrics" : @"[MUSIC] Presenting fallback YTMULyricsViewController bottom sheet");
     YTMULyricsViewController *lyricsVC = [[YTMULyricsViewController alloc] init];
     lyricsVC.isModal = YES;
-    lyricsVC.modalPresentationStyle = UIModalPresentationPageSheet;
-    if (@available(iOS 15.0, *)) {
-        UISheetPresentationController *sheet = lyricsVC.sheetPresentationController;
-        sheet.detents = @[UISheetPresentationControllerDetent.mediumDetent, UISheetPresentationControllerDetent.largeDetent];
-        // prefersGrabberVisible stays NO: the sheet carries the thick capsule
-        // drag bar drawn in -viewDidLoad (YTMUGrabberTag); the system grabber
-        // under it would read as two bars.
-        sheet.prefersGrabberVisible = NO;
+    if (mergedFullscreen) {
+        lyricsVC.modalPresentationStyle = UIModalPresentationFullScreen;
+        lyricsVC.modalPresentationCapturesStatusBarAppearance = YES;
+    } else {
+        lyricsVC.modalPresentationStyle = UIModalPresentationPageSheet;
+        if (@available(iOS 15.0, *)) {
+            UISheetPresentationController *sheet = lyricsVC.sheetPresentationController;
+            sheet.detents = @[UISheetPresentationControllerDetent.mediumDetent, UISheetPresentationControllerDetent.largeDetent];
+            // prefersGrabberVisible stays NO: the sheet carries the thick capsule
+            // drag bar drawn in -viewDidLoad (YTMUGrabberTag); the system grabber
+            // under it would read as two bars.
+            sheet.prefersGrabberVisible = NO;
+        }
     }
     NSString *tapVideoID = YTMUResolveCurrentVideoID() ?: resolvedVideoID;
     if (tapVideoID) {
         [lyricsVC fetchLyricsForVideo:tapVideoID];
     }
-    [top presentViewController:lyricsVC animated:YES completion:^{
+    BOOL mergedAnimate = mergedFullscreen && !UIAccessibilityIsReduceMotionEnabled();
+    UIImage *coverImage = nil;
+    CGRect coverFrame = CGRectZero;
+    if (mergedAnimate && g_activePlayer.view) {
+        // The player's current cover, largest image view in the player
+        // hierarchy: its window frame is the morph's starting rect.
+        NSMutableArray *stack = [NSMutableArray arrayWithObject:g_activePlayer.view];
+        UIImageView *best = nil;
+        CGFloat bestArea = 0;
+        while (stack.count) {
+            UIView *u = stack.lastObject;
+            [stack removeLastObject];
+            if ([u isKindOfClass:UIImageView.class] && ((UIImageView *)u).image) {
+                CGFloat area = CGRectGetWidth(u.bounds) * CGRectGetHeight(u.bounds);
+                if (CGRectGetWidth(u.bounds) >= 200 && area > bestArea) { best = (UIImageView *)u; bestArea = area; }
+            }
+            [stack addObjectsFromArray:u.subviews];
+        }
+        if (best) {
+            coverImage = best.image;
+            coverFrame = [best convertRect:best.bounds toView:nil];
+        }
+        lyricsVC.view.alpha = 0;  // forces the load; the snapshot covers the swap
+    }
+    [top presentViewController:lyricsVC animated:!mergedAnimate completion:^{
         if (!tapVideoID) {
             UILabel *statusLabel = [lyricsVC.tableView.tableHeaderView viewWithTag:8888];
             if (statusLabel) statusLabel.text = @"No video playing";
+        }
+        if (!mergedAnimate) return;
+        if (coverImage && !CGRectIsEmpty(coverFrame)) {
+            UIImageView *snap = [[UIImageView alloc] initWithImage:coverImage];
+            snap.contentMode = UIViewContentModeScaleAspectFill;
+            snap.clipsToBounds = YES;
+            snap.layer.cornerRadius = 28;
+            snap.layer.cornerCurve = kCACornerCurveContinuous;
+            snap.frame = [lyricsVC.view convertRect:coverFrame fromView:nil];
+            [lyricsVC.view addSubview:snap];
+            [UIView animateWithDuration:.5 delay:0 usingSpringWithDamping:.86 initialSpringVelocity:.25
+                                options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                             animations:^{
+                lyricsVC.view.alpha = 1;
+                snap.frame = lyricsVC.view.bounds;
+                snap.layer.cornerRadius = 0;
+                snap.alpha = 0;
+            } completion:^(__unused BOOL finished) { [snap removeFromSuperview]; }];
+        } else {
+            lyricsVC.view.transform = CGAffineTransformMakeScale(.94, .94);
+            [UIView animateWithDuration:.45 delay:0 usingSpringWithDamping:.86 initialSpringVelocity:.25
+                                options:UIViewAnimationOptionAllowUserInteraction
+                             animations:^{
+                lyricsVC.view.alpha = 1;
+                lyricsVC.view.transform = CGAffineTransformIdentity;
+            } completion:nil];
         }
     }];
 }
