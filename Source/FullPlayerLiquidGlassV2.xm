@@ -135,12 +135,16 @@ static void Enter(UIView*v){
             snap.frame=[v convertRect:miniRect fromView:nil];
             [v addSubview:snap];
             artwork.alpha=0;
+            // No crossfade on the snapshot: fading it out over the still-
+            // laying-out real cover showed BOTH covers for a few frames
+            // (the previous song's frame ghosting through, Build 503
+            // screenshot 2). The snapshot lands exactly on the cover rect
+            // and is removed in the same beat the real artwork reappears.
             [UIView animateWithDuration:.55 delay:.05 usingSpringWithDamping:.84 initialSpringVelocity:.28
                                 options:UIViewAnimationOptionBeginFromCurrentState|UIViewAnimationOptionAllowUserInteraction
                              animations:^{
                 snap.frame=[artwork convertRect:artwork.bounds toView:v];
                 snap.layer.cornerRadius=MIN(34.,MAX(28.,CGRectGetWidth(artwork.bounds)*.075));
-                snap.alpha=0;
             } completion:^(__unused BOOL f){
                 artwork.alpha=1;
                 [snap removeFromSuperview];
@@ -312,8 +316,12 @@ static UIImage *YTMUBlurredArtwork(UIImage *img){
             }
             CGFloat ar = CGRectGetWidth(v.bounds) / MAX(1., CGRectGetHeight(v.bounds));
             if (ar > .8 && ar < 1.25) {
-                v.transform = CGAffineTransformMakeScale(1 - .06 * dist, 1 - .06 * dist);
-                v.alpha = 1 - .25 * dist;
+                // Shrink harder than the old .06: at .06 the neighbour's
+                // edge still peeked into the centered page during the
+                // swipe (Build 503 screenshot 3's bright frame on the
+                // left/top). .12 + stronger dim keeps only a hint of it.
+                v.transform = CGAffineTransformMakeScale(1 - .12 * dist, 1 - .12 * dist);
+                v.alpha = 1 - .45 * dist;
             }
         }}}
 }

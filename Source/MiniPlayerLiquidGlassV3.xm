@@ -85,10 +85,31 @@ static void YTMUMiniTree(UIView *root){
                         }
                     }
                     v.hidden=NO;v.alpha=1;loaded.hidden=NO;loaded.alpha=1;
+                    // Shape from the dump (15-43-36:379): the mount is
+                    // 48x27 landscape holding a 27pt-tall square cover.
+                    // The weird shape was radius math on the wrong box:
+                    // landscape got radius h/2 (a pill) over a squircle
+                    // base walk, so the cover read as a disc on a square.
+                    // Correct shape: crop the mount's content to the
+                    // centered square (side = h), radius 7 on that square,
+                    // and clear the mount's own fill -- one rounded square.
                     BOOL square=(w/MAX(1.,h)>=0.8&&w/MAX(1.,h)<=1.25);
-                    CGFloat scale=square?MIN(1,40.0/MAX(1,w)):1.0;
-                    v.transform=CGAffineTransformMakeScale(scale,scale);
-                    v.layer.cornerRadius=square?7.0/scale:MIN(8.0,h/2);
+                    if (square) {
+                        CGFloat scale=MIN(1,40.0/MAX(1,w));
+                        v.transform=CGAffineTransformMakeScale(scale,scale);
+                        v.layer.cornerRadius=7.0/scale;
+                    } else {
+                        v.transform=CGAffineTransformIdentity;
+                        v.layer.cornerRadius=7.0;
+                        loaded.contentMode=UIViewContentModeScaleAspectFill;
+                        loaded.clipsToBounds=YES;
+                        CGFloat side=h;
+                        loaded.frame=CGRectMake((w-side)/2.0,0,side,side);
+                        loaded.layer.cornerRadius=7.0;
+                        loaded.layer.cornerCurve=kCACornerCurveContinuous;
+                        loaded.layer.masksToBounds=YES;
+                        if (loaded.superview!=v) loaded.frame=[v convertRect:loaded.frame fromView:loaded.superview];
+                    }
                     v.layer.cornerCurve=kCACornerCurveContinuous;
                     v.layer.masksToBounds=YES;
                     v.backgroundColor=UIColor.clearColor;v.layer.backgroundColor=UIColor.clearColor.CGColor;

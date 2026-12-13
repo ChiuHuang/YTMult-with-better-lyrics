@@ -27,6 +27,7 @@
   `Open / pending`: only what is genuinely not done.
 
 Current:
+- `[DONE] ses_cover_ghost | morph snapshot no longer crossfades (ghost frame), carousel neighbours shrink .12/dim .45, mini landscape mount crops to centered square radius 7; device verification pending.`
 - `[DONE] ses_ui503_fix | Build 503 regressions fixed: title keeps size + shrinks to fit, QTM action chips exempt from glass circles, mini cover spinner-kill only on cover change, mini labels clamped before transport buttons; device verification pending.`
 - `[DONE] ses_lyrics_merged_layout | portrait merged lyrics page carries cover/title/progress/transport on one page (Vitrine screenshot layout) | files: Source/LyricsSheet.x | next: device verify with Build 503 chrome`
 - `[DONE] ses_ui_fix_parallel | two subagents fixed player (blurred field, gradient, mini top-bar hide, glyphs by size) and lyrics (hierarchy video-id resolve, late fetch) from dumps; server Sing changed to no-cache + 3-part parallel upload + phone-side stem cache, one shared mode-switch bar; single batched commit, device verification pending.`
@@ -435,6 +436,7 @@ reader needs.
   real data needs real fixtures (`_extract_video_id` is exactly 11 chars).
 
 ## Done recently (digest — details are in the commit messages, `git show <sha>`)
+- `Cover ghost + mini shape` — snapshot crossfade removed (both covers showed for frames), neighbour shrink doubled, mini 48x27 mount now crops its loaded image to the centered square with radius 7 instead of pill maths.
 - `Build 503 regression fixes` — bigger title font clipped into a fixed label height (now bold-only + shrink-to-fit), action chips must not get glass circles (YTQTMButton exempt), mini tree stripped YT crossfade animations every pass (now only on cover change), mini title ran under cast/pause (now clamped).
 - `UI fixes + server Sing v2` — field is a downscaled blurred cover with .42->.80 gradient (no tiling, spectrum strip exempt from ClearRoot); mini cover mount is 48x27 landscape (old h>=30 never matched); mini bar hidden while parked at top by YT; transport glyphs by largest-button geometry; lyrics resolve video id from the VC hierarchy when the weak globals are nil. Server: no cache (forget on /done), phone uploads the downloaded file in 3 parallel parts (no transcode), downloads both stems into its own cache, one AVPlayer bar swaps stems in place.
 - `Player UI phase 6 (batched)` — mini-to-full cover morph snapshot (falls back to the scale pop when the mini hierarchy is already gone), lyrics backdrop drift; shipped together with phase 5.
