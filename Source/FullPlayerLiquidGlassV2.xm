@@ -90,8 +90,15 @@ static void Enter(UIView*v){
     if([objc_getAssociatedObject(v,kAnimated)boolValue])return;
     objc_setAssociatedObject(v,kAnimated,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if(UIAccessibilityIsReduceMotionEnabled())return;
-    v.alpha=0;v.transform=CGAffineTransformMakeScale(.975,.975);
-    [UIView animateWithDuration:.38 delay:0 usingSpringWithDamping:.84 initialSpringVelocity:.22 options:0 animations:^{v.alpha=1;v.transform=CGAffineTransformIdentity;}completion:nil];
+    // Whole-page morph (up-level): the sheet itself springs from a
+    // mini-bar-shaped rest pose (scale anchored bottom, .92) while the
+    // cover snapshot grows, so cover + title + controls rise together
+    // instead of the cover popping over a flat fade.
+    v.layer.anchorPoint=CGPointMake(.5,1);
+    v.alpha=0;v.transform=CGAffineTransformMakeScale(.92,.92);
+    [UIView animateWithDuration:.5 delay:0 usingSpringWithDamping:.86 initialSpringVelocity:.24 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        v.alpha=1;v.transform=CGAffineTransformIdentity;
+    }completion:^(__unused BOOL f){v.layer.anchorPoint=CGPointMake(.5,.5);}];
     // Continuous mini-to-full morph (Vitrine): snapshot the mini bar's
     // cover (40pt tile, bottom-left of the bar) and grow it into the full
     // player's cover rect while the sheet springs in. The mini bar itself
@@ -184,7 +191,20 @@ static UIImage *YTMUBlurredArtwork(UIImage *img){
     NSMutableArray *stack=[NSMutableArray arrayWithObject:self.view];
     UIView *artwork=nil;
     while(stack.count){UIView *u=stack.lastObject;[stack removeLastObject];if([u isKindOfClass:UIImageView.class]&&((UIImageView*)u).image&&CGRectGetWidth(u.bounds)>=240){artwork=u;break;}[stack addObjectsFromArray:u.subviews];}
-    if(artwork){artwork.transform=CGAffineTransformMakeScale(.97,.97);artwork.alpha=.85;[UIView animateWithDuration:.4 delay:0 usingSpringWithDamping:.88 initialSpringVelocity:.2 options:UIViewAnimationOptionAllowUserInteraction animations:^{artwork.transform=CGAffineTransformIdentity;artwork.alpha=1;}completion:nil];}
+    if(artwork){
+        // Whole-page collapse toward the mini bar dock (bottom-anchored),
+        // mirroring Enter: the sheet shrinks down as the cover spring runs.
+        UIView *root=self.view;
+        root.layer.anchorPoint=CGPointMake(.5,1);
+        [UIView animateWithDuration:.45 delay:0 usingSpringWithDamping:.88 initialSpringVelocity:.2 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+            root.transform=CGAffineTransformMakeScale(.94,.94);
+            root.alpha=.7;
+        }completion:^(__unused BOOL f){
+            root.transform=CGAffineTransformIdentity;root.alpha=1;root.layer.anchorPoint=CGPointMake(.5,.5);
+        }];
+        artwork.transform=CGAffineTransformMakeScale(.97,.97);artwork.alpha=.85;
+        [UIView animateWithDuration:.4 delay:0 usingSpringWithDamping:.88 initialSpringVelocity:.2 options:UIViewAnimationOptionAllowUserInteraction animations:^{artwork.transform=CGAffineTransformIdentity;artwork.alpha=1;}completion:nil];
+    }
 }
 - (void)viewDidLayoutSubviews{%orig;if(!PlayerV2()||CGRectGetWidth(self.view.bounds)<300)return;self.view.backgroundColor=UIColor.clearColor;[self.view setOpaque:NO];ClearRoot(self.view,0);
     // Vitrine-style artwork field: the cover itself, softened, fills the
