@@ -31,7 +31,12 @@ static UIVisualEffectView *YTMUMiniGlass(UIView *host) {
     // surface. Border is the same white the artwork ring uses; the dither
     // detail below survives.
     glass.contentView.backgroundColor = UIColor.clearColor;
-    glass.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
+    // Mint accent (Vitrine's green): the bar border carries the song hue
+    // at low alpha instead of plain white, so the mini bar reads as part
+    // of the song theme without tinting the whole surface.
+    UIColor *accent = YTMULGCurrentArtwork() ? YTMULGArtworkTint() : nil;
+    glass.layer.borderColor = accent ? [accent colorWithAlphaComponent:.45].CGColor
+                                   : [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
     [host sendSubviewToBack:glass];
     YTMULGApplyDither(host, glass, .48);
     return glass;

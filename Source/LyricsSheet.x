@@ -3768,8 +3768,9 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
 }
 
 - (void)ytmu_applyProviderAtIndex:(NSInteger)idx {
-    // TODO(app-anim): animate the lyrics swap (crossfade + scroll to top)
-    // and pulse the switcher label when the provider changes mid-song.
+    // Swap animation: crossfade the table while the RAM copy paints, then
+    // spring the switcher label + scroll back to the sung line. Reduced
+    // motion keeps the instant paint.
     NSArray *cands = self.providerCandidates;
     if (idx < 0 || idx >= cands.count) return;
     id p = cands[idx][@"provider"];
@@ -3791,7 +3792,28 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
         // this a live fetch that armed the reveal earlier in the song would
         // carry the animation over to a provider the user switched to.
         self.typewriterLive = NO;
-        [self updateLyrics:ramLyrics];
+        BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+        if (!reduceMotion) {
+            [UIView transitionWithView:self.tableView duration:.28
+                               options:UIViewAnimationOptionTransitionCrossDissolve
+                            animations:^{ [self updateLyrics:ramLyrics]; }
+                            completion:^(__unused BOOL finished) {
+                [self ytmu_scrollToRow:self.currentIndex instant:NO];
+            }];
+            UILabel *label = self.providerSwitcherLabel;
+            if (label) {
+                label.transform = CGAffineTransformMakeScale(1.18, 1.18);
+                label.alpha = .75;
+                [UIView animateWithDuration:.45 delay:0 usingSpringWithDamping:.7 initialSpringVelocity:.4
+                                    options:UIViewAnimationOptionAllowUserInteraction
+                                 animations:^{
+                    label.transform = CGAffineTransformIdentity;
+                    label.alpha = 1;
+                } completion:nil];
+            }
+        } else {
+            [self updateLyrics:ramLyrics];
+        }
     }
     [self ytmu_selectProvider:(NSString *)p];
 }
@@ -4495,6 +4517,23 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    // Panel morph (up-level): the embedded panel instance scales from a
+    // bottom-anchored .94 spring on appear, mirroring the full player's
+    // whole-page morph. Reduced motion keeps the stock appearance; the
+    // modal paths own their own presentation animations and skip this.
+    if (!UIAccessibilityIsReduceMotionEnabled() && !(self.isModal)) {
+        self.view.layer.anchorPoint = CGPointMake(.5, 1);
+        self.view.transform = CGAffineTransformMakeScale(.94, .94);
+        self.view.alpha = .85;
+        [UIView animateWithDuration:.45 delay:0 usingSpringWithDamping:.84 initialSpringVelocity:.25
+                            options:UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            self.view.transform = CGAffineTransformIdentity;
+            self.view.alpha = 1;
+        } completion:^(__unused BOOL finished) {
+            self.view.layer.anchorPoint = CGPointMake(.5, .5);
+        }];
+    }
     // Appearing IS a new open, so the rotate/pref close latch is dropped here:
     // it guards the close, not the lifetime of the instance (the embedded one
     // outlives every close and is reused by the panel).

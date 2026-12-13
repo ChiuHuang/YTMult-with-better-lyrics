@@ -27,6 +27,7 @@
   `Open / pending`: only what is genuinely not done.
 
 Current:
+- `[DONE] ses_ui_batch_all | remaining UI shipped in one batch: panel morph spring, home song-wash tint, mini mint-accent border, provider-switch crossfade + label pulse; singular-TODO items (ELM key, landscape dead-band) stay open for lack of a dump. Device verification pending.`
 - `[DONE] ses_player_morph_up | whole-page morph: sheet springs from bottom-anchored .92 (enter) / collapses to .94 (disappear) together with the cover snapshot; Build 506 confirmed successful.`
 - `[DONE] ses_cover_ghost | morph snapshot no longer crossfades (ghost frame), carousel neighbours shrink .12/dim .45, mini landscape mount crops to centered square radius 7; device verification pending.`
 - `[DONE] ses_ui503_fix | Build 503 regressions fixed: title keeps size + shrinks to fit, QTM action chips exempt from glass circles, mini cover spinner-kill only on cover change, mini labels clamped before transport buttons; device verification pending.`
@@ -437,6 +438,7 @@ reader needs.
   real data needs real fixtures (`_extract_video_id` is exactly 11 chars).
 
 ## Done recently (digest — details are in the commit messages, `git show <sha>`)
+- `UI batch (all remaining)` — embedded panel springs in bottom-anchored, home gets a song-tint wash behind the first scroll view, mini border follows the song hue, provider switching crossfades with a label pulse; one verify + one commit.
 - `Whole-page morph` — Enter/disappear now anchor the sheet at the bottom edge so cover, title and controls grow/shrink as one block toward the mini dock; anchor restored on completion.
 - `Cover ghost + mini shape` — snapshot crossfade removed (both covers showed for frames), neighbour shrink doubled, mini 48x27 mount now crops its loaded image to the centered square with radius 7 instead of pill maths.
 - `Build 503 regression fixes` — bigger title font clipped into a fixed label height (now bold-only + shrink-to-fit), action chips must not get glass circles (YTQTMButton exempt), mini tree stripped YT crossfade animations every pass (now only on cover change), mini title ran under cast/pause (now clamped).
