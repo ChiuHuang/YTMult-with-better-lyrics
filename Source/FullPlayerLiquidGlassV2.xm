@@ -91,12 +91,64 @@ static void Enter(UIView*v){
     if(UIAccessibilityIsReduceMotionEnabled())return;
     v.alpha=0;v.transform=CGAffineTransformMakeScale(.975,.975);
     [UIView animateWithDuration:.38 delay:0 usingSpringWithDamping:.84 initialSpringVelocity:.22 options:0 animations:^{v.alpha=1;v.transform=CGAffineTransformIdentity;}completion:nil];
-    // The cover pops in a beat behind the sheet (Vitrine's morph rest pose):
-    // scale .9 + half alpha springing to full, so the eye lands on the art.
+    // Continuous mini-to-full morph (Vitrine): snapshot the mini bar's
+    // cover (40pt tile, bottom-left of the bar) and grow it into the full
+    // player's cover rect while the sheet springs in. The mini bar itself
+    // is dismissed by YT during the presentation, so only its frame from
+    // the previous layout survives -- the snapshot is taken from the image
+    // view still in the hierarchy if YT has not removed it yet, else the
+    // cached artwork image at the morph's start frame.
     NSMutableArray *stack=[NSMutableArray arrayWithObject:v];
     UIView *artwork=nil;
     while(stack.count){UIView *u=stack.lastObject;[stack removeLastObject];if([u isKindOfClass:UIImageView.class]&&((UIImageView*)u).image&&CGRectGetWidth(u.bounds)>=240){artwork=u;break;}[stack addObjectsFromArray:u.subviews];}
-    if(artwork){artwork.transform=CGAffineTransformMakeScale(.9,.9);artwork.alpha=.5;[UIView animateWithDuration:.5 delay:.05 usingSpringWithDamping:.82 initialSpringVelocity:.3 options:UIViewAnimationOptionAllowUserInteraction animations:^{artwork.transform=CGAffineTransformIdentity;artwork.alpha=1;}completion:nil];}
+    if(artwork){
+        UIImage *coverImg=YTMULGCurrentArtwork()?:((UIImageView*)artwork).image;
+        CGRect startRect=[artwork convertRect:artwork.bounds toView:nil];
+        CGRect miniRect=CGRectZero;
+        if(coverImg){
+            Class miniCls=NSClassFromString(@"YTMMiniPlayerView");
+            UIView *mini=nil;
+            NSMutableArray *wstack=[NSMutableArray array];
+            for(UIWindow *win in UIApplication.sharedApplication.windows){if(win.windowScene.activationState!=UISceneActivationStateForegroundActive)continue;[wstack addObjectsFromArray:win.subviews];}
+            while(wstack.count){
+                UIView *u=wstack.lastObject;[wstack removeLastObject];
+                if(miniCls&&[u isKindOfClass:miniCls]){mini=u;break;}
+                [wstack addObjectsFromArray:u.subviews];
+            }
+            if(mini){
+                NSMutableArray *mstack=[NSMutableArray arrayWithObject:mini];
+                while(mstack.count){
+                    UIView *u=mstack.lastObject;[mstack removeLastObject];
+                    if([u isKindOfClass:UIImageView.class]&&((UIImageView*)u).image&&!u.hidden&&u.alpha>.5){
+                        CGRect r=[u convertRect:u.bounds toView:nil];
+                        if(CGRectGetWidth(r)>=30&&CGRectGetWidth(r)<=80){miniRect=r;break;}
+                    }
+                    [mstack addObjectsFromArray:u.subviews];
+                }
+            }
+        }
+        if(coverImg&&!CGRectIsEmpty(miniRect)&&!CGRectIsEmpty(startRect)){
+            UIImageView *snap=[[UIImageView alloc]initWithImage:coverImg];
+            snap.contentMode=UIViewContentModeScaleAspectFill; snap.clipsToBounds=YES;
+            snap.layer.cornerRadius=7; snap.layer.cornerCurve=kCACornerCurveContinuous;
+            snap.frame=[v convertRect:miniRect fromView:nil];
+            [v addSubview:snap];
+            artwork.alpha=0;
+            [UIView animateWithDuration:.55 delay:.05 usingSpringWithDamping:.84 initialSpringVelocity:.28
+                                options:UIViewAnimationOptionBeginFromCurrentState|UIViewAnimationOptionAllowUserInteraction
+                             animations:^{
+                snap.frame=[artwork convertRect:artwork.bounds toView:v];
+                snap.layer.cornerRadius=MIN(34.,MAX(28.,CGRectGetWidth(artwork.bounds)*.075));
+                snap.alpha=0;
+            } completion:^(__unused BOOL f){
+                artwork.alpha=1;
+                [snap removeFromSuperview];
+            }];
+        }else{
+            artwork.transform=CGAffineTransformMakeScale(.9,.9);artwork.alpha=.5;
+            [UIView animateWithDuration:.5 delay:.05 usingSpringWithDamping:.82 initialSpringVelocity:.3 options:UIViewAnimationOptionAllowUserInteraction animations:^{artwork.transform=CGAffineTransformIdentity;artwork.alpha=1;}completion:nil];
+        }
+    }
 }
 
 // YTMNowPlayingViewController's interface arrives via LyricsShared.h's stub

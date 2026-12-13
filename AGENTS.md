@@ -27,6 +27,7 @@
   `Open / pending`: only what is genuinely not done.
 
 Current:
+- `[DONE] ses_player_ui6 | batched player UI phase 6: mini-cover snapshot morphs into the full cover on present, lyrics backdrop drift added; one commit, device verification pending.`
 - `[DONE] ses_player_ui5 | batched player UI phase 5: mini-bar window-entry fold/fade, player-disappear cover spring, queue header crossfade; one commit, device verification pending.`
 - `[DONE] ses_player_ui4 | player UI phase 4: glass volume pill (system MPVolumeView) placed from real TimeControl/controls frames, self-hiding when no room; device verification pending.`
 - `[DONE] ses_lyrics_merge | portrait fallback lyrics now present fullscreen merged (cover snapshot morph into the artwork field) when lyrics glass is on; sheet detents and landscape/embedded paths unchanged. Device verification pending.`
@@ -431,6 +432,7 @@ reader needs.
   real data needs real fixtures (`_extract_video_id` is exactly 11 chars).
 
 ## Done recently (digest — details are in the commit messages, `git show <sha>`)
+- `Player UI phase 6 (batched)` — mini-to-full cover morph snapshot (falls back to the scale pop when the mini hierarchy is already gone), lyrics backdrop drift; shipped together with phase 5.
 - `Player UI phase 5 (batched)` — mini bar folds in on window entry, cover springs on player disappear, queue header crossfades once; future UI work ships in multi-item commits, not one per item.
 - `Player UI phase 4` — volume pill uses real anchor frames everywhere: existing gap, or controls shifted 34pt with free space beneath; otherwise hidden. No magic offsets.
 - `Lyrics merged page` — portrait fallback presents FullScreen with a cover-snapshot morph when lyricsV2 is on (master-gated); reduce motion falls back to the stock presentation, glass off restores the bottom sheet.

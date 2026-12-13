@@ -27,5 +27,15 @@ static BOOL YTMULyricsV2(void){return YTMULGFeatureEnabled(@"lyricsV2Enabled");}
 // So the backdrop strength and the table chrome stay here, and the four values
 // LyricsSheet owns are left to LyricsSheet.
 %hook YTMULyricsViewController
-- (void)viewDidLayoutSubviews{%orig;if(!YTMULyricsV2())return;if(self.artworkImageView){self.artworkImageView.frame=self.view.bounds;self.artworkImageView.contentMode=UIViewContentModeScaleAspectFill;}self.blurView.frame=self.view.bounds;self.blurView.alpha=.82;self.darkOverlay.frame=self.view.bounds;YTMULGApplyDither(self.view,self.darkOverlay,.48);self.tableView.backgroundColor=UIColor.clearColor;self.tableView.separatorStyle=UITableViewCellSeparatorStyleNone;self.tableView.showsVerticalScrollIndicator=NO;}
+- (void)viewDidLayoutSubviews{%orig;if(!YTMULyricsV2())return;if(self.artworkImageView){self.artworkImageView.frame=self.view.bounds;self.artworkImageView.contentMode=UIViewContentModeScaleAspectFill;}self.blurView.frame=self.view.bounds;self.blurView.alpha=.82;self.darkOverlay.frame=self.view.bounds;YTMULGApplyDither(self.view,self.darkOverlay,.48);self.tableView.backgroundColor=UIColor.clearColor;self.tableView.separatorStyle=UITableViewCellSeparatorStyleNone;self.tableView.showsVerticalScrollIndicator=NO;
+    // Slow drift on the lyrics backdrop too (same 24s ease-in-out loop as
+    // the player's field; once per view thanks to the key check).
+    if(self.artworkImageView&&!UIAccessibilityIsReduceMotionEnabled()&&![self.artworkImageView.layer animationForKey:@"ytmuLyricsDrift"]){
+        CABasicAnimation *drift=[CABasicAnimation animationWithKeyPath:@"transform.scale"];
+        drift.fromValue=@1.0; drift.toValue=@1.07; drift.duration=26;
+        drift.autoreverses=YES; drift.repeatCount=HUGE_VALF;
+        drift.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [self.artworkImageView.layer addAnimation:drift forKey:@"ytmuLyricsDrift"];
+    }
+}
 %end
