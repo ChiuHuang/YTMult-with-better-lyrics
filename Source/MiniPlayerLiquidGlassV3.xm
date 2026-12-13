@@ -9,6 +9,7 @@
 static BOOL YTMUMiniEnabled(void){return YTMULGFeatureEnabled(@"liquidGlassV2Enabled");}
 static char kMiniGlassKey;
 static char kMiniMovedKey;
+static char kMiniArtKey;
 static char kMiniTopHiddenKey;
 
 static UIVisualEffectView *YTMUMiniGlass(UIView *host) {
@@ -71,6 +72,18 @@ static void YTMUMiniTree(UIView *root){
             if(w>=28&&w<=72&&h>=18&&h<=72){
                 UIImageView*loaded=YTMULoadedImage(v);
                 if(loaded){
+                    UIImage *prevArt=objc_getAssociatedObject(v,&kMiniArtKey);
+                    if(prevArt!=loaded.image){
+                        objc_setAssociatedObject(v,&kMiniArtKey,loaded.image,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        if(v.layer.animationKeys.count){
+                            for(NSString *key in [v.layer.animationKeys copy]){[v.layer removeAnimationForKey:key];}
+                        }
+                        for(UIView*base=v.superview;base&&base!=root;base=base.superview){
+                            if(base.layer.animationKeys.count){
+                                for(NSString *key in [base.layer.animationKeys copy]){[base.layer removeAnimationForKey:key];}
+                            }
+                        }
+                    }
                     v.hidden=NO;v.alpha=1;loaded.hidden=NO;loaded.alpha=1;
                     BOOL square=(w/MAX(1.,h)>=0.8&&w/MAX(1.,h)<=1.25);
                     CGFloat scale=square?MIN(1,40.0/MAX(1,w)):1.0;
@@ -80,14 +93,9 @@ static void YTMUMiniTree(UIView *root){
                     v.layer.masksToBounds=YES;
                     v.backgroundColor=UIColor.clearColor;v.layer.backgroundColor=UIColor.clearColor.CGColor;
                     for(UIView*m in v.subviews)YTMUClearMountBg(m);
-                    // Kill the disc spinner on the art layer itself. A keyed
-                    // lookup would guess the key ("transform" vs a rotation
-                    // key path); removing ALL of them also kills the
-                    // crossdissolve -- re-asserted every layout pass, and the
-                    // bar re-lays out on every song change anyway.
-                    if(v.layer.animationKeys.count){
-                        for(NSString *key in [v.layer.animationKeys copy]){[v.layer removeAnimationForKey:key];}
-                    }
+                    // Spinner kills happen only on cover change (above):
+                    // stripping animations every layout pass also stripped
+                    // YT's own crossfade, so the cover blanked between passes.
                     // The base under the art goes with it, and this walk is
                     // the part Build 349 got wrong in two ways -- both now
                     // fixed:
@@ -109,12 +117,6 @@ static void YTMUMiniTree(UIView *root){
                         base.layer.cornerRadius=7.0;
                         base.layer.cornerCurve=kCACornerCurveContinuous;
                         base.backgroundColor=UIColor.clearColor;
-                        // A disc painter above the art (the rotation that
-                        // refused to go away in 349) wins here too: no
-                        // animation survives on any cover mount.
-                        if(base.layer.animationKeys.count){
-                            for(NSString *key in [base.layer.animationKeys copy]){[base.layer removeAnimationForKey:key];}
-                        }
                     }
                 }
             }
@@ -151,11 +153,32 @@ static void YTMUMiniTopVisibility(UIView *v){
 }
 
 @interface YTMMiniPlayerView:UIView@end
+static void YTMUMiniClampLabels(UIView *host){
+    // Title/artist labels: cap the width before the cast/pause buttons so a
+    // long Japanese title truncates inside the bar instead of running under
+    // the controls (Build 503 screenshot).
+    CGFloat limit = CGRectGetWidth(host.bounds) - 120;
+    if (limit < 100) return;
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:host];
+    while (stack.count) {
+        UIView *u = stack.lastObject;
+        [stack removeLastObject];
+        if ([u isKindOfClass:[UILabel class]]) {
+            UILabel *l = (UILabel *)u;
+            if (l.text.length && CGRectGetMaxX(l.frame) > limit) {
+                l.frame = CGRectMake(CGRectGetMinX(l.frame), CGRectGetMinY(l.frame),
+                                     limit - CGRectGetMinX(l.frame), CGRectGetHeight(l.frame));
+                l.lineBreakMode = NSLineBreakByTruncatingTail;
+            }
+        }
+        [stack addObjectsFromArray:u.subviews];
+    }
+}
 %hook YTMMiniPlayerView
 - (void)didMoveToWindow{%orig;if(!self.window)objc_setAssociatedObject(self,&kMiniMovedKey,@NO,OBJC_ASSOCIATION_RETAIN_NONATOMIC);if(!YTMUMiniEnabled())return;self.clipsToBounds=NO;(void)YTMUMiniGlass(self);self.layer.shadowColor=UIColor.blackColor.CGColor;self.layer.shadowOpacity=.25;self.layer.shadowRadius=13;self.layer.shadowOffset=CGSizeMake(0,6);YTMUMiniTopVisibility(self);}
 - (void)layoutSubviews{
-    %orig;if(!YTMUMiniEnabled())return;self.clipsToBounds=NO;(void)YTMUMiniGlass(self);YTMUMiniClearBg(self);YTMUMiniTree(self);YTMUMiniScrubber(self);YTMUMiniTopVisibility(self);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{YTMUMiniClearBg(self);YTMUMiniTree(self);YTMUMiniScrubber(self);});
+    %orig;if(!YTMUMiniEnabled())return;self.clipsToBounds=NO;(void)YTMUMiniGlass(self);YTMUMiniClearBg(self);YTMUMiniTree(self);YTMUMiniScrubber(self);YTMUMiniClampLabels(self);YTMUMiniTopVisibility(self);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{YTMUMiniClearBg(self);YTMUMiniTree(self);YTMUMiniScrubber(self);YTMUMiniClampLabels(self);});
     // Fold/fade-back morph: the bar rises from ~12% smaller and half alpha
     // when it returns to the window (mini player reappearing after the full
     // player dismissed, or first launch). One shot per window entry; the

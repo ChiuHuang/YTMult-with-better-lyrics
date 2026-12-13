@@ -324,7 +324,9 @@ static UIImage *YTMUBlurredArtwork(UIImage *img){
 - (void)layoutSubviews{
     %orig;if(!PlayerV2())return;self.backgroundColor=UIColor.clearColor;self.opaque=NO;
     for(UIView*v in self.subviews){
-        if([v isKindOfClass:UILabel.class]){UILabel*l=(UILabel*)v;if(l.font.pointSize>=18)l.font=[UIFont systemFontOfSize:MAX(22,l.font.pointSize) weight:UIFontWeightBold];l.layer.shadowColor=UIColor.blackColor.CGColor;l.layer.shadowOpacity=.28;l.layer.shadowRadius=4;l.layer.shadowOffset=CGSizeMake(0,1);}
+        NSString *clsName=NSStringFromClass(v.class);
+        if([clsName containsString:@"YTQTMButton"]||[clsName hasPrefix:@"YTQQ"])continue;
+        if([v isKindOfClass:UILabel.class]){UILabel*l=(UILabel*)v;if(l.font.pointSize>=18&&!l.adjustsFontSizeToFitWidth){l.font=[UIFont fontWithDescriptor:[l.font.fontDescriptor fontDescriptorWithSymbolicTraits:l.font.fontDescriptor.symbolicTraits|UIFontDescriptorTraitBold] size:l.font.pointSize];l.adjustsFontSizeToFitWidth=YES;l.minimumScaleFactor=.75;l.lineBreakMode=NSLineBreakByTruncatingTail;}l.layer.shadowColor=UIColor.blackColor.CGColor;l.layer.shadowOpacity=.28;l.layer.shadowRadius=4;l.layer.shadowOffset=CGSizeMake(0,1);}
         if(IsButton(v)&&!v.hidden&&CGRectGetWidth(v.bounds)>=34){CGFloat r=MIN(20,CGRectGetHeight(v.bounds)/2);ApplyGlass(v,v.bounds,r,.24);}
         // The ACTION CHIP row (like / dislike / lyrics / comments / queue):
         // pill-shaped chips in this view get the song glass too -- the first
