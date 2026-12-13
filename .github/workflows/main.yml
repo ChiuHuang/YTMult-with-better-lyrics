@@ -66,7 +66,15 @@ jobs:
             exit 1
           fi
 
+      - name: Cache Homebrew packages
+        id: brew
+        uses: actions/cache@v5.0.3
+        with:
+          path: /opt/homebrew
+          key: brew-make-ldid-1
+
       - name: Install Dependencies
+        if: steps.brew.outputs.cache-hit != 'true'
         run: brew install make ldid
 
       - name: Set PATH environment variables
