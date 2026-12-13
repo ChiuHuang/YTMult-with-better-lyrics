@@ -4269,22 +4269,94 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
         self.artworkImageView.hidden = NO;
         self.blurView.hidden = NO;
         self.darkOverlay.hidden = NO;
-        self.landscapeArtPanel.hidden = YES;
         self.landscapeRightPanel.hidden = YES;
-        self.landscapeInfoPanel.hidden = YES;
         self.landscapeExitButton.hidden = YES;
         self.landscapeToolbar.hidden = YES;
         // Back to the portrait sheet chrome: the header's own "X" and menu
         // button are the single close affordance here.
         [self ytmu_applyHeaderButtonsForLandscape:NO];
 
-        // Restore tableView to full bounds
-        self.tableView.frame = self.view.bounds;
+        // Merged portrait (Vitrine, screenshot-verified layout): when this
+        // instance was presented fullscreen by the lyrics-glass fallback,
+        // the SAME page carries a small cover + title/artist at the top,
+        // the lyrics in the middle, and the progress bar + transport at the
+        // bottom -- one page, controls always visible, no separate sheet.
+        // Reuses the landscape chrome views (already wired with their
+        // targets); only frames differ. Any other portrait instance keeps
+        // the stock full-bounds table exactly as before.
+        BOOL mergedPortrait = self.isModal && self.modalPresentationStyle == UIModalPresentationFullScreen
+            && YTMULGFeatureEnabled(@"lyricsV2Enabled");
+        CGFloat mergedTop = 0, mergedBottom = 0;
+        if (mergedPortrait) {
+            CGFloat safeTopP = 0, safeBottomP = 0;
+            if (@available(iOS 11.0, *)) {
+                safeTopP = self.view.safeAreaInsets.top;
+                safeBottomP = self.view.safeAreaInsets.bottom;
+            }
+            self.landscapeArtPanel.hidden = NO;
+            self.landscapeInfoPanel.hidden = NO;
+            if (self.artworkImageView.image && self.landscapeArtImageView.image != self.artworkImageView.image) {
+                self.landscapeArtImageView.image = self.artworkImageView.image;
+                [self ytmu_probeArtworkBrightness:self.artworkImageView.image];
+            }
+            CGFloat margin = 20;
+            CGFloat coverS = 52;
+            CGFloat coverY = safeTopP + 10;
+            self.landscapeArtPanel.frame = self.view.bounds;
+            self.landscapeArtImageView.frame = CGRectMake(margin, coverY, coverS, coverS);
+            self.landscapeArtImageView.layer.cornerRadius = 10;
+            self.landscapeArtImageView.layer.masksToBounds = YES;
+            [self ytmu_updateLandscapeMetadata];
+            self.landscapeInfoPanel.frame = CGRectMake(margin + coverS + 12, coverY + 2, W - margin * 2 - coverS - 12, 48);
+            self.landscapeTitleLabel.frame = CGRectMake(0, 0, CGRectGetWidth(self.landscapeInfoPanel.bounds), 22);
+            self.landscapeArtistLabel.frame = CGRectMake(0, 24, CGRectGetWidth(self.landscapeInfoPanel.bounds), 16);
+            // Progress + times above the transport, transport at the bottom.
+            CGFloat transH = 52;
+            CGFloat barBottom = H - safeBottomP - transH - 26;
+            CGFloat timesY = barBottom - 30;
+            self.landscapeElapsedLabel.frame = CGRectMake(margin, timesY, 60, 12);
+            self.landscapeTotalLabel.frame = CGRectMake(W - margin - 60, timesY, 60, 12);
+            CGFloat trackY = timesY + 16;
+            CGFloat trackW = W - margin * 2;
+            self.landscapeProgressTrack.frame = CGRectMake(margin, trackY, trackW, 3);
+            CGFloat prog = 0, tot = 0, cur = 0;
+            if (g_activePlayer && [g_activePlayer respondsToSelector:@selector(currentVideoTotalMediaTime)]) {
+                tot = g_activePlayer.currentVideoTotalMediaTime;
+                cur = g_activePlayer.currentVideoMediaTime;
+                if (tot > 0) prog = (CGFloat)(cur / tot);
+            }
+            prog = MIN(1., MAX(0., prog));
+            CGFloat fillW = floor(trackW * prog);
+            self.landscapeProgressFill.frame = CGRectMake(0, 0, fillW, 3);
+            self.landscapeElapsedLabel.text = [self ytmu_formatTime:cur];
+            self.landscapeTotalLabel.text = [self ytmu_formatTime:tot];
+            CGFloat knobS = 8;
+            CGFloat knobX = MIN(MAX(fillW - knobS / 2.0, 0), MAX(0., trackW - knobS));
+            self.landscapeProgressKnob.frame = CGRectMake(knobX, trackY + (3 - knobS) / 2.0, knobS, knobS);
+            CGFloat tY = barBottom + 14;
+            CGFloat iconS = 44, playD = 52, tGap = 28;
+            CGFloat totalBtnW = iconS + playD + iconS + tGap * 2;
+            CGFloat btnX0 = floor((W - totalBtnW) / 2.0);
+            self.landscapePrevButton.frame = CGRectMake(btnX0, tY + 4, iconS, iconS);
+            self.landscapePlayButton.frame = CGRectMake(btnX0 + iconS + tGap, tY, playD, playD);
+            self.landscapeNextButton.frame = CGRectMake(btnX0 + iconS + tGap + playD + tGap, tY + 4, iconS, iconS);
+            self.landscapePlayButton.layer.cornerRadius = playD / 2.0;
+            [self.view bringSubviewToFront:self.landscapeArtPanel];
+            [self.view bringSubviewToFront:self.landscapeInfoPanel];
+            mergedTop = coverY + coverS + 16;
+            mergedBottom = (H - (trackY - 14)) ;
+            self.tableView.frame = CGRectMake(0, mergedTop, W, H - mergedTop - mergedBottom);
+        } else {
+            self.landscapeArtPanel.hidden = YES;
+            self.landscapeInfoPanel.hidden = YES;
+            // Restore tableView to full bounds
+            self.tableView.frame = self.view.bounds;
+        }
         // Back to the wide row: the size fitted for landscape is now too small.
         [self ytmu_refitFontSizeForCurrentWidth];
 
         CGFloat visibleHeight = H;
-        CGFloat bottomPad = MAX(350.0, visibleHeight * 0.60);
+        CGFloat bottomPad = mergedPortrait ? MAX(120.0, mergedBottom) : MAX(350.0, visibleHeight * 0.60);
 
         // The sheet is a half-detent, so its own safe area is usually zero and
         // the top inset has to come from the SCREEN's: without it the first row
@@ -4294,7 +4366,7 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
         if (@available(iOS 11.0, *)) {
             screenSafeTop = self.view.window.safeAreaInsets.top;
         }
-        CGFloat topPad = MAX(40.0, screenSafeTop + 24.0);
+        CGFloat topPad = mergedPortrait ? 44.0 : MAX(40.0, screenSafeTop + 24.0);
         UIEdgeInsets current = self.tableView.contentInset;
         if (fabs(current.bottom - bottomPad) > 1.0 || fabs(current.top - topPad) > 1.0) {
             self.tableView.contentInset = UIEdgeInsetsMake(topPad, 0, bottomPad, 0);

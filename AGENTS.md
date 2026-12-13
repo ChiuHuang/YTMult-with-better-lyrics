@@ -27,6 +27,7 @@
   `Open / pending`: only what is genuinely not done.
 
 Current:
+- `[ACTIVE] ses_lyrics_merged_layout | portrait merged lyrics page carries cover/title/progress/transport on one page (Vitrine screenshot layout) | files: Source/LyricsSheet.x | next: device verify with Build 503 chrome`
 - `[DONE] ses_ui_fix_parallel | two subagents fixed player (blurred field, gradient, mini top-bar hide, glyphs by size) and lyrics (hierarchy video-id resolve, late fetch) from dumps; server Sing changed to no-cache + 3-part parallel upload + phone-side stem cache, one shared mode-switch bar; single batched commit, device verification pending.`
 - `[DONE] ses_player_ui6 | batched player UI phase 6: mini-cover snapshot morphs into the full cover on present, lyrics backdrop drift added; one commit, device verification pending.`
 - `[DONE] ses_player_ui5 | batched player UI phase 5: mini-bar window-entry fold/fade, player-disappear cover spring, queue header crossfade; one commit, device verification pending.`
