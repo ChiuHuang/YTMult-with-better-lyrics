@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <MediaPlayer/MediaPlayer.h>
 #import <objc/runtime.h>
 #import "YTMULiquidGlassPreferences.h"
 #import "YTMUVisualStyle.h"
@@ -18,6 +19,7 @@ static char kFieldKey;
 static char kGlyphKey;
 static char kSpectrumKey;
 static char kSpectrumLinkKey;
+static char kVolumeKey;
 static const void *kGlass = &kGlassKey;
 static const void *kAnimated = &kAnimatedKey;
 static const void *kField = &kFieldKey;
@@ -272,6 +274,94 @@ static void Enter(UIView*v){
                 v.backgroundColor=UIColor.clearColor;v.layer.backgroundColor=UIColor.clearColor.CGColor;
                 [v sendSubviewToBack:g];
             }
+        }
+    }
+    // Volume row (Vitrine): a glass pill holding the system volume slider
+    // between the scrubber and the controls. Self-guarding: it appears only
+    // when the real frames leave room -- in the existing gap, or by
+    // borrowing 34pt below the controls when the view under them allows.
+    // Anchors missing or no room either way: it stays hidden, layout untouched.
+    {
+        UIView *timeC = nil, *controls = nil;
+        UIView *pill = objc_getAssociatedObject(self, &kVolumeKey);
+        NSMutableArray *stack = [NSMutableArray arrayWithObject:self];
+        CGFloat belowTop = CGRectGetHeight(self.bounds);
+        while (stack.count) {
+            UIView *u = stack.lastObject;
+            [stack removeLastObject];
+            if (u != pill) {
+                NSString *n = NSStringFromClass(u.class);
+                if (!timeC && [n containsString:@"TimeControl"]) timeC = u;
+                if (!controls && [n containsString:@"PlayerControls"]) controls = u;
+            }
+            [stack addObjectsFromArray:u.subviews];
+        }
+        if (timeC && controls) {
+            if (!pill) {
+                pill = [[UIView alloc] init];
+                pill.userInteractionEnabled = YES;
+                UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
+                glass.tag = 8578;
+                glass.layer.cornerRadius = 15;
+                glass.layer.cornerCurve = kCACornerCurveContinuous;
+                glass.layer.borderWidth = .6;
+                glass.layer.borderColor = [UIColor colorWithWhite:1 alpha:.24].CGColor;
+                glass.clipsToBounds = YES;
+                glass.userInteractionEnabled = NO;
+                [pill addSubview:glass];
+                MPVolumeView *vol = [[MPVolumeView alloc] init];
+                vol.tag = 8579;
+                vol.showsVolumeSlider = YES;
+                vol.showsRouteButton = NO;
+                for (UIView *sv in vol.subviews) {
+                    if ([sv isKindOfClass:[UISlider class]]) {
+                        UISlider *sl = (UISlider *)sv;
+                        sl.minimumTrackTintColor = [UIColor colorWithWhite:1 alpha:.85];
+                        sl.maximumTrackTintColor = [UIColor colorWithWhite:1 alpha:.35];
+                    }
+                }
+                [pill addSubview:vol];
+                objc_setAssociatedObject(self, &kVolumeKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [self addSubview:pill];
+            }
+            CGRect tf = [timeC convertRect:timeC.bounds toView:self];
+            CGRect cf = [controls convertRect:controls.bounds toView:self];
+            // Free space directly under the controls, from the real layout.
+            NSMutableArray *stack2 = [NSMutableArray arrayWithObject:self];
+            while (stack2.count) {
+                UIView *u = stack2.lastObject;
+                [stack2 removeLastObject];
+                if (u != pill && u != controls && u != timeC && CGRectGetWidth(u.bounds) > 150) {
+                    CGRect rf = [u convertRect:u.bounds toView:self];
+                    if (CGRectGetMinY(rf) >= CGRectGetMaxY(cf) - 1 && CGRectGetMinY(rf) < belowTop) belowTop = CGRectGetMinY(rf);
+                }
+                [stack2 addObjectsFromArray:u.subviews];
+            }
+            CGFloat rowH = 34;
+            CGFloat gap = CGRectGetMinY(cf) - CGRectGetMaxY(tf);
+            BOOL place = NO;
+            CGFloat y = 0;
+            if (gap >= rowH + 8) {
+                y = CGRectGetMaxY(tf) + 4;
+                place = YES;
+            } else if (belowTop - CGRectGetMaxY(cf) >= rowH + 8) {
+                CGRect f = controls.frame;
+                f.origin.y += rowH;
+                controls.frame = f;
+                y = CGRectGetMinY(cf) + 4;
+                place = YES;
+            }
+            pill.hidden = !place;
+            if (place) {
+                pill.frame = CGRectMake(CGRectGetMinX(tf), y, CGRectGetWidth(tf), 30);
+                UIView *glass = [pill viewWithTag:8578];
+                UIView *vol = [pill viewWithTag:8579];
+                if (glass) glass.frame = pill.bounds;
+                if (vol) vol.frame = CGRectInset(pill.bounds, 10, 2);
+                [self bringSubviewToFront:pill];
+            }
+        } else if (pill) {
+            pill.hidden = YES;
         }
     }
 }
