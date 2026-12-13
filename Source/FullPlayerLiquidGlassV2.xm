@@ -20,6 +20,7 @@ static char kGlyphKey;
 static char kSpectrumKey;
 static char kSpectrumLinkKey;
 static char kVolumeKey;
+static char kFieldArtKey;
 static const void *kGlass = &kGlassKey;
 static const void *kAnimated = &kAnimatedKey;
 static const void *kField = &kFieldKey;
@@ -84,7 +85,7 @@ static BOOL KeepBg(NSString*n){return [n hasPrefix:@"YTMGradientScrim"]||[n hasP
 // of the 388pt track) -- a node-only exemption still recursed into those
 // children and cleared their backgroundColor, so the bar went transparent and
 // the full player showed no progress bar at all. Same for a Slider.
-static void ClearRoot(UIView*r,NSInteger d){if(!r||d>7)return;for(UIView*v in r.subviews){NSString*n=NSStringFromClass(v.class);if((v.tag>=7318&&v.tag<=7321)||KeepBg(n))continue;if([v isKindOfClass:UIVisualEffectView.class])continue;if([n containsString:@"Slider"]||[n containsString:@"Scrubber"])continue;if(!IsArtwork(v)&&![v isKindOfClass:UILabel.class]&&!IsButton(v)){v.backgroundColor=UIColor.clearColor;v.opaque=NO;}ClearRoot(v,d+1);}}
+static void ClearRoot(UIView*r,NSInteger d){if(!r||d>7)return;for(UIView*v in r.subviews){NSString*n=NSStringFromClass(v.class);if((v.tag>=7318&&v.tag<=7321)||v.tag==8577||KeepBg(n))continue;if([v isKindOfClass:UIVisualEffectView.class])continue;if([n containsString:@"Slider"]||[n containsString:@"Scrubber"])continue;if(!IsArtwork(v)&&![v isKindOfClass:UILabel.class]&&!IsButton(v)){v.backgroundColor=UIColor.clearColor;v.opaque=NO;}ClearRoot(v,d+1);}}
 static void Enter(UIView*v){
     if([objc_getAssociatedObject(v,kAnimated)boolValue])return;
     objc_setAssociatedObject(v,kAnimated,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -151,6 +152,20 @@ static void Enter(UIView*v){
     }
 }
 
+// Field softening: downscale-redraw then back up (cheap blur) once per
+// artwork. The redraw also drops any tile-resizing mode YT's image cache
+// put on the source, so the field is one stretched cover, never a grid.
+static UIImage *YTMUBlurredArtwork(UIImage *img){
+    if(!img||img.size.width<8||img.size.height<8)return img;
+    CGSize small=CGSizeMake(MAX(8,img.size.width/12),MAX(8,img.size.height/12));
+    UIGraphicsImageRenderer *rs=[[UIGraphicsImageRenderer alloc]initWithSize:small];
+    UIImage *tiny=[rs imageWithActions:^(UIGraphicsImageRendererContext *c){ (void)c; [img drawInRect:CGRectMake(0,0,small.width,small.height)]; }];
+    if(!tiny)return img;
+    UIGraphicsImageRenderer *rb=[[UIGraphicsImageRenderer alloc]initWithSize:img.size];
+    UIImage *soft=[rb imageWithActions:^(UIGraphicsImageRendererContext *c){ (void)c; [tiny drawInRect:CGRectMake(0,0,img.size.width,img.size.height)]; }];
+    return soft?:img;
+}
+
 // YTMNowPlayingViewController's interface arrives via LyricsShared.h's stub
 // header import (Headers/YTMNowPlayingViewController.h); do not re-declare it
 // here -- a second full interface is a duplicate-definition error.
@@ -183,13 +198,13 @@ static void Enter(UIView*v){
             drift.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
             [iv.layer addAnimation:drift forKey:@"ytmuFieldDrift"];
         }
-        CAGradientLayer *grad=[CAGradientLayer layer]; grad.colors=@[(id)[UIColor colorWithWhite:0 alpha:.05].CGColor,(id)[UIColor colorWithWhite:0 alpha:.55].CGColor]; grad.locations=@[@.35,@1]; grad.name=@"ytmuFieldGradient"; [field.layer addSublayer:grad];
+        CAGradientLayer *grad=[CAGradientLayer layer]; grad.colors=@[(id)[UIColor colorWithWhite:0 alpha:.42].CGColor,(id)[UIColor colorWithWhite:0 alpha:.80].CGColor]; grad.locations=@[@0,@1]; grad.name=@"ytmuFieldGradient"; [field.layer addSublayer:grad];
         [self.view insertSubview:field atIndex:0];
         objc_setAssociatedObject(self.view,kField,field,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     field.frame=self.view.bounds; field.hidden=!art;
     UIImageView *fieldImage=(UIImageView*)[field viewWithTag:7319];
-    if(fieldImage){fieldImage.frame=field.bounds; if(fieldImage.image!=art) fieldImage.image=art;}
+    if(fieldImage){fieldImage.frame=field.bounds;UIImage *srcArt=objc_getAssociatedObject(fieldImage,&kFieldArtKey);if(srcArt!=art){objc_setAssociatedObject(fieldImage,&kFieldArtKey,art,OBJC_ASSOCIATION_RETAIN_NONATOMIC);fieldImage.image=art?YTMUBlurredArtwork(art):nil;}}
     for(CALayer *layer in field.layer.sublayers){ if([layer.name isEqualToString:@"ytmuFieldGradient"]) layer.frame=field.bounds; }
     // Level-driven spectrum strip along the field's bottom edge. Heights
     // come from YTMUCurrentAudioLevel (server levels or the live tap peak);
@@ -433,7 +448,7 @@ static void Enter(UIView*v){
 @interface YTMPlayerControlsView:UIView@end
 %hook YTMPlayerControlsView
 - (void)layoutSubviews{
-    %orig;if(!PlayerV2()||CGRectGetWidth(self.bounds)<360)return;self.backgroundColor=UIColor.clearColor;
+    %orig;if(!PlayerV2()||CGRectGetWidth(self.bounds)<300)return;self.backgroundColor=UIColor.clearColor;
     // Play/pause is separated from the rest by a brighter edge and a deeper
     // drop, not by size: the old 1.08x transform was rewritten on every layout
     // pass (YT animates this button itself, so it fought the tap animation) and
@@ -451,8 +466,19 @@ static void Enter(UIView*v){
     NSMutableArray<UIView *> *btns = [NSMutableArray array];
     for (UIView *v in self.subviews) { if (!IsButton(v) || v.hidden || CGRectGetWidth(v.bounds) < 34) continue; [btns addObject:v]; }
     [btns sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) { return a.center.x < b.center.x ? NSOrderedAscending : a.center.x > b.center.x ? NSOrderedDescending : NSOrderedSame; }];
+    // Play/pause is the largest button (72pt centre vs 56pt siblings in the
+    // sheet controls, 56 vs 40 in the video overlay). The old first-IsPlay
+    // pick sorted by x, so a shuffle label containing "play" won playBtn and
+    // the real centre button kept its stock glyph.
     UIView *playBtn = nil;
-    for (UIView *v in btns) if (IsPlay(v)) { playBtn = v; break; }
+    CGFloat playSize = -1;
+    for (UIView *v in btns) {
+        NSString *cn = NSStringFromClass(v.class);
+        if ([cn containsString:@"Shuffle"] || [cn containsString:@"Loop"]) continue;
+        CGFloat d = MIN(CGRectGetWidth(v.bounds), CGRectGetHeight(v.bounds));
+        if (d > playSize || (d == playSize && playBtn && IsPlay(v) && !IsPlay(playBtn))) { playSize = d; playBtn = v; }
+    }
+    if (!playBtn) for (UIView *v in btns) if (IsPlay(v)) { playBtn = v; break; }
     for (UIView *v in btns) {
         BOOL play = playBtn ? (v == playBtn) : IsPlay(v);
         CGFloat d = MIN(CGRectGetWidth(v.bounds), CGRectGetHeight(v.bounds));
@@ -464,14 +490,16 @@ static void Enter(UIView*v){
         ApplyDrop(v, play ? .30 : .10, play ? 15 : 5, play ? 6 : 2);
         // Vitrine-style glyphs: one consistent SF Symbol set drawn over YT's
         // own buttons (actions untouched). Play/pause follows YT's label;
-        // prev/next only when the row is exactly the transport trio, so
-        // shuffle/repeat rows keep their stock glyphs.
+        // prev/next are play's immediate neighbours, so shuffle/repeat
+        // keep their stock glyphs in the five-button rows too.
         NSString *sym = nil;
         if (play) {
-            NSString *label = ([v respondsToSelector:@selector(accessibilityLabel)] ? v.accessibilityLabel : nil) ?: @"";
-            sym = [label.lowercaseString containsString:@"pause"] ? @"pause.fill" : @"play.fill";
-        } else if (btns.count == 3 && playBtn) {
-            sym = ([btns indexOfObject:v] < [btns indexOfObject:playBtn]) ? @"backward.fill" : @"forward.fill";
+            NSString *label = [NSString stringWithFormat:@"%@ %@", ([v respondsToSelector:@selector(accessibilityLabel)] ? v.accessibilityLabel : nil) ?: @"", ([v respondsToSelector:@selector(accessibilityIdentifier)] ? v.accessibilityIdentifier : nil) ?: @""].lowercaseString;
+            sym = ([label containsString:@"pause"] || [label containsString:@"暫停"] || [label containsString:@"暂停"]) ? @"pause.fill" : @"play.fill";
+        } else if (playBtn) {
+            NSUInteger pi = [btns indexOfObject:playBtn], vi = [btns indexOfObject:v];
+            if (vi + 1 == pi) sym = @"backward.fill";
+            else if (vi == pi + 1) sym = @"forward.fill";
         }
         if (sym.length && [v respondsToSelector:@selector(setImage:forState:)] && [v respondsToSelector:@selector(currentImage)]) {
             UIImage *stored = objc_getAssociatedObject(v, &kGlyphKey);

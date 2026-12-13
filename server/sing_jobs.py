@@ -11,7 +11,10 @@
 #
 # Everything here fails closed: no token-sealed route lives in
 # routes_sing.py, uploads are capped, jobs are keyed by an 11-char video
-# id plus a source-content fingerprint, and stems expire.
+# id plus a source-content fingerprint. The server keeps NO cache: a
+# finished job's stems are deleted and its registry row removed, so the
+# phone downloads the stems once and caches them on-device. In-flight
+# jobs are still swept after RETENTION_S if a worker dies mid-flight.
 import hashlib
 import json
 import math
@@ -97,12 +100,15 @@ def job_dir(vid, fingerprint):
 
 
 def _sweep_expired():
+    # Only in-flight rows: a finished job is forgotten immediately in
+    # process() (no server cache). A worker that died mid-job leaves a
+    # stale row; sweep those after RETENTION_S so disk does not leak.
     cutoff = _now() - RETENTION_S
     with _LOCK:
         jobs = _load_jobs()
         changed = False
         for vid, rec in list(jobs.items()):
-            if float(rec.get('updated_at') or 0) >= cutoff:
+            if rec.get('state') == 'ready' or float(rec.get('updated_at') or 0) >= cutoff:
                 continue
             fp = rec.get('fingerprint') or ''
             if fp:
@@ -111,6 +117,17 @@ def _sweep_expired():
             changed = True
         if changed:
             _save_jobs(jobs)
+
+
+def forget_job(vid):
+    """Drop a finished job entirely: files and registry row (no cache)."""
+    with _LOCK:
+        jobs = _load_jobs()
+        rec = jobs.pop(vid, None)
+        if rec:
+            _save_jobs(jobs)
+    if rec and rec.get('fingerprint'):
+        shutil.rmtree(job_dir(vid, rec['fingerprint']), ignore_errors=True)
 
 
 def submit(vid, fileobj, filename='', duration_hint=0.0):
@@ -149,7 +166,7 @@ def submit(vid, fileobj, filename='', duration_hint=0.0):
     if (existing and existing.get('fingerprint') == fingerprint
             and existing.get('model_version') == MODEL_VERSION
             and existing.get('state') in ('queued', 'decoding', 'separating',
-                                           'analyzing', 'encoding', 'ready')):
+                                           'analyzing', 'encoding')):
         os.unlink(tmp_path)
         return existing
     ext = os.path.splitext(filename or '')[1].lower()
@@ -165,6 +182,17 @@ def submit(vid, fileobj, filename='', duration_hint=0.0):
                    created_at=_now(), source_name=os.path.basename(dest))
     _QUEUE.put((vid, fingerprint))
     print(f'[SING] queued vid={vid} fp={fingerprint} bytes={total}')
+    return rec
+
+
+def queue_assembled(vid, fingerprint, total, source_name, duration_hint=0.0):
+    """Queue a job whose source was assembled from parallel parts."""
+    rec = _set_job(vid, fingerprint=fingerprint, model_version=MODEL_VERSION,
+                   state='queued', stage='queued', error=None,
+                   size_bytes=total, duration_hint=float(duration_hint or 0),
+                   created_at=_now(), source_name=source_name)
+    _QUEUE.put((vid, fingerprint))
+    print(f'[SING] queued (assembled) vid={vid} fp={fingerprint} bytes={total}')
     return rec
 
 
@@ -288,6 +316,60 @@ def _check_current(vid, fingerprint):
     return rec
 
 
+def assemble_chunks(vid, upload_id, total_chunks, filename, ext):
+    """Concatenate the phone's parallel upload parts into the source file
+    (byte order is the phone's split, so the result is bit-identical)."""
+    if not re.fullmatch(r'[A-Za-z0-9-]{8,64}', upload_id or ''):
+        raise SingJobError('invalid upload_id')
+    parts_dir = os.path.join(_BASE, 'parts', vid, upload_id)
+    paths = [os.path.join(parts_dir, f'part-{i}') for i in range(int(total_chunks))]
+    if any(not os.path.isfile(p) for p in paths):
+        raise SingJobError('missing upload part')
+    digest = hashlib.sha256()
+    total = 0
+    for p in paths:
+        with open(p, 'rb') as f:
+            while True:
+                chunk = f.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_UPLOAD_BYTES:
+                    raise SingJobError('upload exceeds the size limit')
+                digest.update(chunk)
+    fingerprint = digest.hexdigest()[:16]
+    dest_dir = job_dir(vid, fingerprint)
+    os.makedirs(dest_dir, exist_ok=True)
+    dest = os.path.join(dest_dir, 'source' + ext)
+    with open(dest, 'wb') as out:
+        for p in paths:
+            with open(p, 'rb') as f:
+                shutil.copyfileobj(f, out, 1024 * 1024)
+    shutil.rmtree(os.path.join(_BASE, 'parts', vid, upload_id), ignore_errors=True)
+    return fingerprint, total, os.path.basename(dest), dest
+
+
+def save_part(vid, upload_id, index, fileobj):
+    if not _VID_RE.match(vid or '') or not re.fullmatch(r'[A-Za-z0-9-]{8,64}', upload_id or ''):
+        raise SingJobError('invalid part address')
+    if int(index) < 0 or int(index) > 64:
+        raise SingJobError('invalid part index')
+    parts_dir = os.path.join(_BASE, 'parts', vid, upload_id)
+    os.makedirs(parts_dir, exist_ok=True)
+    dest = os.path.join(parts_dir, f'part-{int(index)}')
+    total = 0
+    with open(dest, 'wb') as out:
+        while True:
+            chunk = fileobj.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_UPLOAD_BYTES:
+                raise SingJobError('part exceeds the size limit')
+            out.write(chunk)
+    return total
+
+
 def process(vid, fingerprint):
     """Run one queued job to completion (also the worker's unit of work)."""
     directory = job_dir(vid, fingerprint)
@@ -320,7 +402,12 @@ def process(vid, fingerprint):
                 pass
         _set_job(vid, state='ready', stage='ready', error=None,
                  duration=events.get('duration'), ready_at=_now())
-        print(f'[SING] ready vid={vid} duration={events.get("duration")}')
+        print(f'[SING] ready vid={vid} duration={events.get("duration")} '
+              f'(streaming only; phone caches locally)')
+        # No server cache: once the phone has fetched the stems it owns
+        # them. forget_job is called by the download route after the
+        # last stem is served (see routes_sing._maybe_forget). A job
+        # nobody fetches is swept as stale by submit().
     except SingJobError as e:
         rec = get_job(vid)
         if rec and rec.get('fingerprint') == fingerprint and rec.get('stage') != 'cancelled':

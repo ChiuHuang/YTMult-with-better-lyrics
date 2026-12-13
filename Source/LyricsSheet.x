@@ -6832,6 +6832,57 @@ static NSTextAlignment YTMUVoiceAlignment(NSDictionary *lyric) {
 @end
 
 
+// The globals resolve from are only seeded by the activation/position hooks
+// (LyricsCore.x), and g_activePlayer is weak: it dies with the carousel page
+// that owned it. The 15:40:59 merged-page dump has a live
+// YTPlayerViewController in the hierarchy with BOTH globals empty while the
+// mini bar is playing, so a chip tap then resolved nil, the fresh modal
+// never fetched, and its completion wrote "No video playing" over a playing
+// song. Walk the live hierarchy for the player itself as the last resort
+// (class matched by name: Logos shares no classes across TUs), and seed the
+// globals the same way the LyricsCore recovery does so every other reader
+// agrees with the answer.
+static NSString *YTMUHierarchyVideoID(void) {
+    UIViewController *root = [UIApplication sharedApplication].keyWindow.rootViewController;
+    if (!root) return nil;
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:root];
+    while (stack.count) {
+        UIViewController *vc = stack.lastObject;
+        [stack removeLastObject];
+        if ([NSStringFromClass([vc class]) isEqualToString:@"YTPlayerViewController"]) {
+            NSString *vid = nil;
+            @try {
+                if ([vc respondsToSelector:@selector(currentVideoID)]) {
+                    id v = [vc performSelector:@selector(currentVideoID)];
+                    if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) vid = v;
+                }
+                if (!vid.length && [vc respondsToSelector:@selector(contentVideoID)]) {
+                    id v = [vc performSelector:@selector(contentVideoID)];
+                    if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) vid = v;
+                }
+            } @catch (NSException *e) { vid = nil; }
+            if (vid.length) return vid;
+        }
+        [stack addObjectsFromArray:vc.childViewControllers];
+        if (vc.presentedViewController) [stack addObject:vc.presentedViewController];
+    }
+    return nil;
+}
+
+static NSString *YTMUResolveVideoIDForOpen(NSString *fallback) {
+    NSString *vid = YTMUResolveCurrentVideoID();
+    if (vid.length) return vid;
+    vid = YTMUHierarchyVideoID();
+    if (vid.length) {
+        if (![vid isEqualToString:g_currentVideoID]) {
+            g_currentVideoID = [vid copy];
+            [[NSNotificationCenter defaultCenter] postNotificationName:@"YTMUSongDidChange" object:g_currentVideoID];
+        }
+        return vid;
+    }
+    return fallback;
+}
+
 // Post-tap fallback: present the bottom sheet when the native panel path did
 // not put anything on screen. Retries three times at 0.2s, so it is a
 // self-rescheduling chain too and needs the same cancellation as the landscape
@@ -6853,7 +6904,7 @@ static void __attribute__((unused)) YTMUAttemptFallbackPresent(NSString *resolve
         YTMULyricsViewController *existing = [top isKindOfClass:[YTMULyricsViewController class]]
             ? (YTMULyricsViewController *)top
             : (YTMULyricsViewController *)top.presentedViewController;
-        NSString *existingVideoID = YTMUResolveCurrentVideoID() ?: resolvedVideoID;
+        NSString *existingVideoID = YTMUResolveVideoIDForOpen(resolvedVideoID);
         if (existingVideoID) [existing fetchLyricsForVideo:existingVideoID];
         return;
     }
@@ -6893,7 +6944,7 @@ static void __attribute__((unused)) YTMUAttemptFallbackPresent(NSString *resolve
             sheet.prefersGrabberVisible = NO;
         }
     }
-    NSString *tapVideoID = YTMUResolveCurrentVideoID() ?: resolvedVideoID;
+    NSString *tapVideoID = YTMUResolveVideoIDForOpen(resolvedVideoID);
     if (tapVideoID) {
         [lyricsVC fetchLyricsForVideo:tapVideoID];
     }
@@ -6923,8 +6974,17 @@ static void __attribute__((unused)) YTMUAttemptFallbackPresent(NSString *resolve
     }
     [top presentViewController:lyricsVC animated:!mergedAnimate completion:^{
         if (!tapVideoID) {
-            UILabel *statusLabel = [lyricsVC.tableView.tableHeaderView viewWithTag:8888];
-            if (statusLabel) statusLabel.text = @"No video playing";
+            // The id can land between the tap and the presentation finishing
+            // (activation/position hooks lag the mini bar); fetch now instead
+            // of stranding this fresh instance on "No video playing" -- its
+            // viewWillAppear already ran with the nil.
+            NSString *lateVideoID = YTMUResolveVideoIDForOpen(nil);
+            if (lateVideoID) {
+                [lyricsVC fetchLyricsForVideo:lateVideoID];
+            } else {
+                UILabel *statusLabel = [lyricsVC.tableView.tableHeaderView viewWithTag:8888];
+                if (statusLabel) statusLabel.text = @"No video playing";
+            }
         }
         if (!mergedAnimate) return;
         if (coverImage && !CGRectIsEmpty(coverFrame)) {
@@ -6957,7 +7017,7 @@ static void __attribute__((unused)) YTMUAttemptFallbackPresent(NSString *resolve
 
 void openLyricsFromViewController(UIViewController *parentVC) {
     sendDebugLog(@"[MUSIC] openLyricsFromViewController called");
-    NSString *resolvedVideoID = YTMUResolveCurrentVideoID();
+    NSString *resolvedVideoID = YTMUResolveVideoIDForOpen(nil);
     if (!resolvedVideoID) {
         sendDebugLog(@"[WARN] openLyrics: no video ID could be resolved");
     }

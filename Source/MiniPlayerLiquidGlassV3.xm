@@ -9,6 +9,7 @@
 static BOOL YTMUMiniEnabled(void){return YTMULGFeatureEnabled(@"liquidGlassV2Enabled");}
 static char kMiniGlassKey;
 static char kMiniMovedKey;
+static char kMiniTopHiddenKey;
 
 static UIVisualEffectView *YTMUMiniGlass(UIView *host) {
     UIVisualEffectView *glass = objc_getAssociatedObject(host, &kMiniGlassKey);
@@ -22,7 +23,7 @@ static UIVisualEffectView *YTMUMiniGlass(UIView *host) {
         [host insertSubview:glass atIndex:0];
         objc_setAssociatedObject(host, &kMiniGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    glass.frame = CGRectInset(host.bounds, 1, 2);
+    glass.frame = CGRectInset(host.bounds, 8, 4);
     // NEUTRAL GLASS NOW: the song-derived fill was the third colour pass and
     // still never matched the big player's artwork backdrop (the "color is
     // still wrong" report), so the fill is gone and the blur carries the
@@ -61,20 +62,24 @@ static void YTMUMiniClearBg(UIView *root){Class swipe=NSClassFromString(@"YTLigh
 //   base:     the near-square black container under the art (<= 72pt wide)
 //             matches the tile's radius and drops its fill, so the cover
 //             reads as ONE rounded rect on the glass dish.
+static void YTMUClearMountBg(UIView *v){if(![v isKindOfClass:UIImageView.class]){v.backgroundColor=UIColor.clearColor;v.layer.backgroundColor=UIColor.clearColor.CGColor;}for(UIView*s in v.subviews)YTMUClearMountBg(s);}
 static void YTMUMiniTree(UIView *root){
     Class image=NSClassFromString(@"YTImageView");
     for(UIView*v in root.subviews){
         if(image&&[v isKindOfClass:image]){
             CGFloat w=CGRectGetWidth(v.bounds),h=CGRectGetHeight(v.bounds);
-            if(w>=30&&w<=64&&h>=30&&h<=64){
+            if(w>=28&&w<=72&&h>=18&&h<=72){
                 UIImageView*loaded=YTMULoadedImage(v);
                 if(loaded){
                     v.hidden=NO;v.alpha=1;loaded.hidden=NO;loaded.alpha=1;
-                    CGFloat scale=MIN(1,40.0/MAX(1,w));
+                    BOOL square=(w/MAX(1.,h)>=0.8&&w/MAX(1.,h)<=1.25);
+                    CGFloat scale=square?MIN(1,40.0/MAX(1,w)):1.0;
                     v.transform=CGAffineTransformMakeScale(scale,scale);
-                    v.layer.cornerRadius=7.0/scale;
+                    v.layer.cornerRadius=square?7.0/scale:MIN(8.0,h/2);
                     v.layer.cornerCurve=kCACornerCurveContinuous;
                     v.layer.masksToBounds=YES;
+                    v.backgroundColor=UIColor.clearColor;v.layer.backgroundColor=UIColor.clearColor.CGColor;
+                    for(UIView*m in v.subviews)YTMUClearMountBg(m);
                     // Kill the disc spinner on the art layer itself. A keyed
                     // lookup would guess the key ("transform" vs a rotation
                     // key path); removing ALL of them also kills the
@@ -89,10 +94,11 @@ static void YTMUMiniTree(UIView *root){
                     //   - the stop was "width > 72pt", so a 76pt mount (and
                     //     anything larger) escaped with its fill intact and
                     //     the cover read as a CIRCLE riding a SQUARE ("squircle").
-                    //     Shape is the test now: a near-square ancestor is a
-                    //     cover mount at any size up to 200pt, while the
-                    //     swipe PAGE (~332x240) and the bar are not square
-                    //     and end the walk immediately.
+                    //     Size is the test now (the mount is a 48x27
+                    //     landscape rect in some builds, so a shape test
+                    //     walked off it entirely): ancestors up to 200pt
+                    //     are mount chain, while the swipe PAGE (~332pt
+                    //     wide) and the bar end the walk.
                     //   - the radius was 7/scale (11.2pt on a 64pt tile) while
                     //     the art's VISIBLE radius is 7pt, so the two edges
                     //     disagreed and the bigger one won at the corners.
@@ -100,7 +106,6 @@ static void YTMUMiniTree(UIView *root){
                     for(UIView*base=v.superview;base&&base!=root;base=base.superview){
                         CGFloat bw=CGRectGetWidth(base.bounds),bh=CGRectGetHeight(base.bounds);
                         if(bw<20.0||bh<20.0||bw>200.0||bh>200.0)break;
-                        if(bw/bh<0.8||bw/bh>1.25)break;
                         base.layer.cornerRadius=7.0;
                         base.layer.cornerCurve=kCACornerCurveContinuous;
                         base.backgroundColor=UIColor.clearColor;
@@ -134,11 +139,22 @@ static void YTMUMiniScrubber(UIView *host) {
     }
 }
 
+// YT parks the mini container at the top of the window (y 0 in the sheet,
+// y 47 in video mode) while the full player is open, alpha still 1 -- the
+// bar then overlaps the status bar / header. Docked home it sits at the
+// bottom (y ~780). Hide it only in the top strip, restore on return.
+static BOOL YTMUMiniAtTop(UIView *v){if(!v.window)return NO;return CGRectGetMinY([v convertRect:v.bounds toView:nil])<120.0;}
+static void YTMUMiniTopVisibility(UIView *v){
+    if(!v.window)return;
+    if(YTMUMiniAtTop(v)){objc_setAssociatedObject(v,&kMiniTopHiddenKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);v.alpha=0;}
+    else if([objc_getAssociatedObject(v,&kMiniTopHiddenKey)boolValue]){objc_setAssociatedObject(v,&kMiniTopHiddenKey,@NO,OBJC_ASSOCIATION_RETAIN_NONATOMIC);v.alpha=1;}
+}
+
 @interface YTMMiniPlayerView:UIView@end
 %hook YTMMiniPlayerView
-- (void)didMoveToWindow{%orig;if(!self.window)objc_setAssociatedObject(self,&kMiniMovedKey,@NO,OBJC_ASSOCIATION_RETAIN_NONATOMIC);if(!YTMUMiniEnabled())return;self.clipsToBounds=NO;(void)YTMUMiniGlass(self);self.layer.shadowColor=UIColor.blackColor.CGColor;self.layer.shadowOpacity=.25;self.layer.shadowRadius=13;self.layer.shadowOffset=CGSizeMake(0,6);}
+- (void)didMoveToWindow{%orig;if(!self.window)objc_setAssociatedObject(self,&kMiniMovedKey,@NO,OBJC_ASSOCIATION_RETAIN_NONATOMIC);if(!YTMUMiniEnabled())return;self.clipsToBounds=NO;(void)YTMUMiniGlass(self);self.layer.shadowColor=UIColor.blackColor.CGColor;self.layer.shadowOpacity=.25;self.layer.shadowRadius=13;self.layer.shadowOffset=CGSizeMake(0,6);YTMUMiniTopVisibility(self);}
 - (void)layoutSubviews{
-    %orig;if(!YTMUMiniEnabled())return;self.clipsToBounds=NO;(void)YTMUMiniGlass(self);YTMUMiniClearBg(self);YTMUMiniTree(self);YTMUMiniScrubber(self);
+    %orig;if(!YTMUMiniEnabled())return;self.clipsToBounds=NO;(void)YTMUMiniGlass(self);YTMUMiniClearBg(self);YTMUMiniTree(self);YTMUMiniScrubber(self);YTMUMiniTopVisibility(self);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{YTMUMiniClearBg(self);YTMUMiniTree(self);YTMUMiniScrubber(self);});
     // Fold/fade-back morph: the bar rises from ~12% smaller and half alpha
     // when it returns to the window (mini player reappearing after the full
@@ -146,7 +162,7 @@ static void YTMUMiniScrubber(UIView *host) {
     // cover transform the tree owns is untouched here because the morph
     // runs on the bar itself.
     if(UIAccessibilityIsReduceMotionEnabled())return;
-    if(self.window&&![objc_getAssociatedObject(self,&kMiniMovedKey)boolValue]){
+    if(self.window&&!YTMUMiniAtTop(self)&&![objc_getAssociatedObject(self,&kMiniMovedKey)boolValue]){
         objc_setAssociatedObject(self,&kMiniMovedKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         self.alpha=.4;
         self.transform=CGAffineTransformMakeScale(.88,.88);
@@ -156,4 +172,12 @@ static void YTMUMiniScrubber(UIView *host) {
     }
 }
 
+%end
+
+// The gradient container is what YT moves between top (player open) and
+// bottom (docked); its layout pass is the reliable trigger for the mini
+// bar's top-strip hide, since the bar's own bounds never change.
+@interface YTMGradientBackgroundView:UIView@end
+%hook YTMGradientBackgroundView
+- (void)layoutSubviews{%orig;if(!YTMUMiniEnabled())return;Class miniCls=NSClassFromString(@"YTMMiniPlayerView");if(!miniCls)return;for(UIView*v in self.subviews){if([v isKindOfClass:miniCls])YTMUMiniTopVisibility(v);}}
 %end

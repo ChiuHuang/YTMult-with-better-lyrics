@@ -6,7 +6,11 @@
 # GET  /api/sing/<vid>/<stem>    range-streamed stem / haptics JSON
 #                                (signed URL: exp + HMAC over the device's
 #                                stored token hash, so AVPlayer can load it
-#                                without ever seeing the raw token)
+#                                without ever seeing the raw token).
+#                                No server cache: a stem is deleted once
+#                                the phone reports it cached (POST
+#                                /api/sing/jobs/<vid>/done), so the phone
+#                                owns the only copy from then on.
 #
 # Gated twice: the sing.server_enabled app setting (default off) and a
 # paired debug-device token. Uploading whole songs to a public endpoint
@@ -80,6 +84,61 @@ def api_sing_submit():
     return jsonify(_public_job(rec))
 
 
+@app.route('/api/sing/jobs/<vid>/part', methods=['POST'])
+def api_sing_part(vid):
+    """One parallel upload part (phone splits the file 3 ways so the
+    whole-song transfer runs at ~3x a single stream; parts land as
+    files, merge assembles them byte-identically)."""
+    if not _enabled():
+        return jsonify({'ok': False, 'error': 'server Sing is disabled'}), 404
+    if not _device():
+        return jsonify({'ok': False, 'error': 'unknown or revoked token'}), 401
+    if not _VID_RE.match(vid):
+        return jsonify({'ok': False, 'error': 'invalid video_id'}), 400
+    upload = request.files.get('part')
+    if upload is None:
+        return jsonify({'ok': False, 'error': 'missing part file'}), 400
+    try:
+        written = sing_jobs.save_part(vid, request.form.get('upload_id') or '',
+                                      int(request.form.get('index', -1)),
+                                      upload.stream)
+    except (ValueError, sing_jobs.SingJobError) as e:
+        return jsonify({'ok': False, 'error': str(e)}), 400
+    return jsonify({'ok': True, 'bytes': written})
+
+
+@app.route('/api/sing/jobs/<vid>/merge', methods=['POST'])
+def api_sing_merge(vid):
+    """Assemble parallel parts into the source file and queue the job."""
+    if not _enabled():
+        return jsonify({'ok': False, 'error': 'server Sing is disabled'}), 404
+    if not _device():
+        return jsonify({'ok': False, 'error': 'unknown or revoked token'}), 401
+    body = request.get_json(silent=True) or {}
+    if not _VID_RE.match(vid):
+        return jsonify({'ok': False, 'error': 'invalid video_id'}), 400
+    try:
+        total_chunks = int(body.get('total_chunks') or 0)
+    except (TypeError, ValueError):
+        total_chunks = 0
+    try:
+        duration = float(body.get('duration') or 0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    ext = (body.get('ext') or '.m4a').lower()
+    if ext not in ('.m4a', '.aac', '.mp3', '.opus', '.ogg', '.wav', '.caf'):
+        ext = '.m4a'
+    try:
+        fingerprint, total, source_name, _dest = sing_jobs.assemble_chunks(
+            vid, body.get('upload_id') or '', total_chunks,
+            body.get('filename') or '', ext)
+        rec = sing_jobs.queue_assembled(vid, fingerprint, total, source_name,
+                                        duration_hint=duration)
+    except sing_jobs.SingJobError as e:
+        return jsonify({'ok': False, 'error': str(e)}), 400
+    return jsonify(_public_job(rec))
+
+
 @app.route('/api/sing/jobs/<vid>', methods=['GET'])
 def api_sing_status(vid):
     if not _enabled():
@@ -117,6 +176,17 @@ def api_sing_cancel(vid):
     if not rec:
         return jsonify({'ok': False, 'error': 'no job for this video'}), 404
     return jsonify(_public_job(rec))
+
+
+@app.route('/api/sing/jobs/<vid>/done', methods=['POST'])
+def api_sing_done(vid):
+    """Phone reports it cached the stems locally: forget the job."""
+    if not _enabled():
+        return jsonify({'ok': False, 'error': 'server Sing is disabled'}), 404
+    if not _device():
+        return jsonify({'ok': False, 'error': 'unknown or revoked token'}), 401
+    sing_jobs.forget_job(vid)
+    return jsonify({'ok': True})
 
 
 @app.route('/api/sing/<vid>/<stem_name>', methods=['GET'])

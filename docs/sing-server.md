@@ -42,9 +42,14 @@ switch (Sing stays behind the Debug unlock). Choosing Server and tapping
 
 Jobs run one at a time on the server (`database/sing/<vid>/<fingerprint>/`,
 registry in `database/sing_jobs.json`). Uploads are capped at 25 MB and
-15 minutes by default (`YTMU_SING_MAX_BYTES`, `YTMU_SING_MAX_DURATION_S`);
-finished stems are swept after 7 days (`YTMU_SING_RETENTION_S`). The
-uploaded source is deleted once processing finishes.
+15 minutes by default (`YTMU_SING_MAX_BYTES`, `YTMU_SING_MAX_DURATION_S`).
+The server keeps **no cache**: once the phone reports it downloaded both
+stems (`POST /api/sing/jobs/<vid>/done`), the job files and registry row
+are deleted, and a job nobody fetches is swept after
+`YTMU_SING_RETENTION_S` (7 days). The uploaded source is deleted once
+processing finishes. The phone caches the stems in its own Caches
+directory (`YTMUSingServer/<vid>.<stem>.m4a`) and plays from there on
+later visits; the signed remote URLs are only used for a fresh job.
 
 ## Playback
 

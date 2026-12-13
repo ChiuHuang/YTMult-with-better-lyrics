@@ -25,12 +25,15 @@ static double YTMUSingVideoTime(void) {
     return [g_activePlayer respondsToSelector:@selector(currentVideoMediaTime)] ? [g_activePlayer currentVideoMediaTime] : g_currentPlaybackTime;
 }
 
-// Server Sing playback: the original player is paused (confirmed by a
-// stable position), one AVPlayer streams the server stem, and seeks or a
+// Server Sing playback: ONE shared continuous bar. The original player is
+// paused (confirmed by a stable position) and a single AVPlayer streams
+// whichever stem the mode asks for; switching modes swaps the item on the
+// same player at the current position (no restart, no gap). Seeks and a
 // play press on the original realign it. Normal mode restores the original.
 static AVPlayer *sRemote;
 static NSString *sRemoteVid, *sRemoteStatus;
 static NSInteger sRemoteMode = -1;
+static NSString *sRemoteURL;
 static BOOL sRemotePausedByUs;
 static double sRemotePausePos, sRemotePauseAt, sRemoteStartPos, sRemoteStartAt;
 static double sRemoteLastYTPos = -1, sRemoteLastYTAt;
@@ -40,6 +43,7 @@ static void YTMURemoteStop(BOOL resume) {
     if (sRemote) [sRemote pause];
     sRemote = nil;
     sRemoteVid = nil;
+    sRemoteURL = nil;
     sRemoteMode = -1;
     if (resume && sameTrack && sRemotePausedByUs && [g_activePlayer respondsToSelector:@selector(play)])
         [g_activePlayer play];
@@ -68,7 +72,26 @@ static BOOL YTMUSingServerTick(void) {
         return NO;
     }
     sMode = mode;
-    if (sRemote && (![sRemoteVid isEqualToString:vid] || sRemoteMode != mode)) YTMURemoteStop(YES);
+    if (sRemote && ![sRemoteVid isEqualToString:vid]) YTMURemoteStop(YES);
+    // Mode switch on the shared bar: swap the item in place at the current
+    // position instead of rebuilding the player. replaceCurrentItem keeps
+    // the player alive (and its time base), so vocals <-> instrumental is
+    // a continuous slide, not a restart.
+    if (sRemote && sRemoteMode != mode && ![sRemoteURL isEqualToString:urlString]) {
+        double pos = YTMUSingVideoTime();
+        AVPlayerItem *item = [AVPlayerItem playerItemWithURL:[NSURL URLWithString:urlString]];
+        if (item) {
+            [sRemote replaceCurrentItemWithPlayerItem:item];
+            [sRemote seekToTime:CMTimeMakeWithSeconds(MAX(0., pos), NSEC_PER_SEC)];
+            [sRemote play];
+            sRemoteURL = [urlString copy];
+            sRemoteMode = mode;
+            sRemoteStartPos = MAX(0., pos);
+            sRemoteStartAt = CACurrentMediaTime();
+            sRemotePausePos = pos;
+            YTMUDebugDeviceNoteLog(@"sing", [NSString stringWithFormat:@"Server stem switched in place mode=%ld time=%.2f", (long)mode, pos]);
+        }
+    }
     double now = CACurrentMediaTime();
     double yt = YTMUSingVideoTime();
     if (!isfinite(yt)) return YES;
@@ -92,6 +115,7 @@ static BOOL YTMUSingServerTick(void) {
         if (!url) return YES;
         sRemote = [AVPlayer playerWithURL:url];
         sRemoteVid = [vid copy];
+        sRemoteURL = [urlString copy];
         sRemoteMode = mode;
         sRemoteStartPos = MAX(0., yt);
         sRemoteStartAt = now;
