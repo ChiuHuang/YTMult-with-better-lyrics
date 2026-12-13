@@ -14,6 +14,7 @@ static char kQueueSampledKey;
 static const void *kQueueGlass = &kQueueGlassKey;
 static const void *kQueueTint = &kQueueTintKey;
 static const void *kQueueSampled = &kQueueSampledKey;
+static char kQueueHeaderKey;
 
 // One 1x1 downscale of the row's thumbnail -- the same whole-CGImage draw the
 // song theme uses. The caller caches the result against the image pointer, so
@@ -90,6 +91,20 @@ static void YTMUQueueCard(UIView*h,UIImage*thumb){
 - (void)viewDidLayoutSubviews{
     %orig;if(!YTMUQueueV2())return;
     self.view.backgroundColor=UIColor.clearColor;
+    // Header crossfade: the panel header (title + Now Playing label at the
+    // top of the view) fades in once per appearance instead of popping with
+    // the panel. Subviews are taken as the topmost non-collection views;
+    // if none qualify the key simply never marks anything new.
+    if(!UIAccessibilityIsReduceMotionEnabled()){
+        for(UIView*v in self.view.subviews){
+            if([v isKindOfClass:[UICollectionView class]]||CGRectGetMinY(v.frame)>140)continue;
+            if([objc_getAssociatedObject(v,&kQueueHeaderKey)boolValue])continue;
+            objc_setAssociatedObject(v,&kQueueHeaderKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if(CGRectGetHeight(v.bounds)<10)continue;
+            v.alpha=.4;
+            [UIView animateWithDuration:.4 delay:0 usingSpringWithDamping:.9 initialSpringVelocity:.2 options:UIViewAnimationOptionAllowUserInteraction animations:^{v.alpha=1;}completion:nil];
+        }
+    }
     for(UIView*v in self.view.subviews){
         if(![v isKindOfClass:UICollectionView.class])continue;
         v.backgroundColor=UIColor.clearColor;

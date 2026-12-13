@@ -104,6 +104,17 @@ static void Enter(UIView*v){
 // here -- a second full interface is a duplicate-definition error.
 %hook YTMNowPlayingViewController
 - (void)viewDidAppear:(BOOL)a{%orig;if(PlayerV2())Enter(self.view);}
+- (void)viewDidDisappear:(BOOL)a{
+    %orig;
+    // Morph-back: closing the player leaves the mini bar, whose own fade-in
+    // runs on the next window entry; here the cover springs .97 -> 1 -> done
+    // so the dismissal reads as the cover folding back, not a hard cut.
+    if(!PlayerV2()||UIAccessibilityIsReduceMotionEnabled())return;
+    NSMutableArray *stack=[NSMutableArray arrayWithObject:self.view];
+    UIView *artwork=nil;
+    while(stack.count){UIView *u=stack.lastObject;[stack removeLastObject];if([u isKindOfClass:UIImageView.class]&&((UIImageView*)u).image&&CGRectGetWidth(u.bounds)>=240){artwork=u;break;}[stack addObjectsFromArray:u.subviews];}
+    if(artwork){artwork.transform=CGAffineTransformMakeScale(.97,.97);artwork.alpha=.85;[UIView animateWithDuration:.4 delay:0 usingSpringWithDamping:.88 initialSpringVelocity:.2 options:UIViewAnimationOptionAllowUserInteraction animations:^{artwork.transform=CGAffineTransformIdentity;artwork.alpha=1;}completion:nil];}
+}
 - (void)viewDidLayoutSubviews{%orig;if(!PlayerV2()||CGRectGetWidth(self.view.bounds)<300)return;self.view.backgroundColor=UIColor.clearColor;[self.view setOpaque:NO];ClearRoot(self.view,0);
     // Vitrine-style artwork field: the cover itself, softened, fills the
     // player behind every control. One view, created once; the image only

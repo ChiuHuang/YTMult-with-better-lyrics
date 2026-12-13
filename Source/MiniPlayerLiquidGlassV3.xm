@@ -8,6 +8,7 @@
 // Source/YTMULiquidGlassPreferences.h).
 static BOOL YTMUMiniEnabled(void){return YTMULGFeatureEnabled(@"liquidGlassV2Enabled");}
 static char kMiniGlassKey;
+static char kMiniMovedKey;
 
 static UIVisualEffectView *YTMUMiniGlass(UIView *host) {
     UIVisualEffectView *glass = objc_getAssociatedObject(host, &kMiniGlassKey);
@@ -135,6 +136,24 @@ static void YTMUMiniScrubber(UIView *host) {
 
 @interface YTMMiniPlayerView:UIView@end
 %hook YTMMiniPlayerView
-- (void)didMoveToWindow{%orig;if(!YTMUMiniEnabled())return;self.clipsToBounds=NO;(void)YTMUMiniGlass(self);self.layer.shadowColor=UIColor.blackColor.CGColor;self.layer.shadowOpacity=.25;self.layer.shadowRadius=13;self.layer.shadowOffset=CGSizeMake(0,6);}
-- (void)layoutSubviews{%orig;if(!YTMUMiniEnabled())return;self.clipsToBounds=NO;(void)YTMUMiniGlass(self);YTMUMiniClearBg(self);YTMUMiniTree(self);YTMUMiniScrubber(self);dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{YTMUMiniClearBg(self);YTMUMiniTree(self);YTMUMiniScrubber(self);});}
+- (void)didMoveToWindow{%orig;if(!self.window)objc_setAssociatedObject(self,&kMiniMovedKey,@NO,OBJC_ASSOCIATION_RETAIN_NONATOMIC);if(!YTMUMiniEnabled())return;self.clipsToBounds=NO;(void)YTMUMiniGlass(self);self.layer.shadowColor=UIColor.blackColor.CGColor;self.layer.shadowOpacity=.25;self.layer.shadowRadius=13;self.layer.shadowOffset=CGSizeMake(0,6);}
+- (void)layoutSubviews{
+    %orig;if(!YTMUMiniEnabled())return;self.clipsToBounds=NO;(void)YTMUMiniGlass(self);YTMUMiniClearBg(self);YTMUMiniTree(self);YTMUMiniScrubber(self);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{YTMUMiniClearBg(self);YTMUMiniTree(self);YTMUMiniScrubber(self);});
+    // Fold/fade-back morph: the bar rises from ~12% smaller and half alpha
+    // when it returns to the window (mini player reappearing after the full
+    // player dismissed, or first launch). One shot per window entry; the
+    // cover transform the tree owns is untouched here because the morph
+    // runs on the bar itself.
+    if(UIAccessibilityIsReduceMotionEnabled())return;
+    if(self.window&&![objc_getAssociatedObject(self,&kMiniMovedKey)boolValue]){
+        objc_setAssociatedObject(self,&kMiniMovedKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        self.alpha=.4;
+        self.transform=CGAffineTransformMakeScale(.88,.88);
+        [UIView animateWithDuration:.5 delay:0 usingSpringWithDamping:.86 initialSpringVelocity:.25 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+            self.alpha=1;self.transform=CGAffineTransformIdentity;
+        }completion:nil];
+    }
+}
+
 %end
