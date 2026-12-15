@@ -104,15 +104,29 @@ static void YTMUMiniTree(UIView *root){
                         v.transform=CGAffineTransformMakeScale(scale,scale);
                         v.layer.cornerRadius=7.0/scale;
                     } else {
+                        // The mount itself IS the clip (dump: 48x27 at
+                        // 16,18.5 inside the 64pt bar, its loaded image
+                        // fills the whole landscape box). Reshaping the
+                        // child cannot change the silhouette: square the
+                        // MOUNT instead -- height grows to the cover side
+                        // (36pt), centered vertically in the bar, radius 7,
+                        // and let the loaded image ScaleAspectFill it.
+                        CGFloat side=36.0;
                         v.transform=CGAffineTransformIdentity;
+                        CGFloat barH=CGRectGetHeight(root.bounds);
+                        CGRect mf=v.frame;
+                        mf.size=CGSizeMake(side,side);
+                        mf.origin.x=16.0;
+                        mf.origin.y=barH>0?(barH-side)/2.0:CGRectGetMinY(mf);
+                        v.frame=mf;
                         v.layer.cornerRadius=7.0;
+                        v.layer.cornerCurve=kCACornerCurveContinuous;
+                        v.layer.masksToBounds=YES;
                         loaded.contentMode=UIViewContentModeScaleAspectFill;
                         loaded.clipsToBounds=YES;
-                        CGFloat side=h;
-                        loaded.frame=CGRectMake((w-side)/2.0,0,side,side);
+                        loaded.frame=v.bounds;
                         loaded.layer.cornerRadius=7.0;
                         loaded.layer.cornerCurve=kCACornerCurveContinuous;
-                        loaded.layer.masksToBounds=YES;
                         if (loaded.superview!=v) loaded.frame=[v convertRect:loaded.frame fromView:loaded.superview];
                     }
                     v.layer.cornerCurve=kCACornerCurveContinuous;

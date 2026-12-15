@@ -4325,9 +4325,13 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
             CGFloat coverS = 52;
             CGFloat coverY = safeTopP + 10;
             self.landscapeArtPanel.frame = self.view.bounds;
+            // Keep the small cover inside the top safe band only: its own
+            // image comes from the same maxres fetch as the backdrop, so
+            // it must never be reused as the backdrop source (icon bleed).
             self.landscapeArtImageView.frame = CGRectMake(margin, coverY, coverS, coverS);
             self.landscapeArtImageView.layer.cornerRadius = 10;
             self.landscapeArtImageView.layer.masksToBounds = YES;
+            self.landscapeArtImageView.clipsToBounds = YES;
             [self ytmu_updateLandscapeMetadata];
             self.landscapeInfoPanel.frame = CGRectMake(margin + coverS + 12, coverY + 2, W - margin * 2 - coverS - 12, 48);
             self.landscapeTitleLabel.frame = CGRectMake(0, 0, CGRectGetWidth(self.landscapeInfoPanel.bounds), 22);

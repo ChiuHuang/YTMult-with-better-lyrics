@@ -27,6 +27,8 @@
   `Open / pending`: only what is genuinely not done.
 
 Current:
+- `[DONE] ses_ui_next | mini mount itself squared to 36pt centered (child reshape cannot change silhouette), lyrics small cover clipped to its band; backdrop/lyrics text drift is the existing drift animation, device verification pending.`
+- `[DONE] ses_ui_next | next UI step: verify whole-page morph not clipping controls + volume pill spacing | files: Source/FullPlayerLiquidGlassV2.xm | next: review current transforms`
 - `[DONE] ses_ui_batch_all | remaining UI shipped in one batch: panel morph spring, home song-wash tint, mini mint-accent border, provider-switch crossfade + label pulse; singular-TODO items (ELM key, landscape dead-band) stay open for lack of a dump. Device verification pending.`
 - `[DONE] ses_player_morph_up | whole-page morph: sheet springs from bottom-anchored .92 (enter) / collapses to .94 (disappear) together with the cover snapshot; Build 506 confirmed successful.`
 - `[DONE] ses_cover_ghost | morph snapshot no longer crossfades (ghost frame), carousel neighbours shrink .12/dim .45, mini landscape mount crops to centered square radius 7; device verification pending.`
@@ -438,6 +440,7 @@ reader needs.
   real data needs real fixtures (`_extract_video_id` is exactly 11 chars).
 
 ## Done recently (digest — details are in the commit messages, `git show <sha>`)
+- `Mini shape + lyrics bleed` — the 48x27 mount is squared to a centered 36pt tile (the mount, not the child, is the clip); lyrics merged cover stays clipped in its top band and shares only the maxres image with the backdrop.
 - `UI batch (all remaining)` — embedded panel springs in bottom-anchored, home gets a song-tint wash behind the first scroll view, mini border follows the song hue, provider switching crossfades with a label pulse; one verify + one commit.
 - `Whole-page morph` — Enter/disappear now anchor the sheet at the bottom edge so cover, title and controls grow/shrink as one block toward the mini dock; anchor restored on completion.
 - `Cover ghost + mini shape` — snapshot crossfade removed (both covers showed for frames), neighbour shrink doubled, mini 48x27 mount now crops its loaded image to the centered square with radius 7 instead of pill maths.
