@@ -4324,26 +4324,42 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
             CGFloat margin = 20;
             CGFloat coverS = 52;
             CGFloat coverY = safeTopP + 10;
+            // The landscape panel views live in self.view coordinates only
+            // in landscape; in portrait their frames above were landscape
+            // left-column values (Build 510: transport pushed offscreen).
+            // Frame every merged element explicitly in portrait space and
+            // keep the transport inside the bottom safe area.
             self.landscapeArtPanel.frame = self.view.bounds;
-            // Keep the small cover inside the top safe band only: its own
-            // image comes from the same maxres fetch as the backdrop, so
-            // it must never be reused as the backdrop source (icon bleed).
             self.landscapeArtImageView.frame = CGRectMake(margin, coverY, coverS, coverS);
             self.landscapeArtImageView.layer.cornerRadius = 10;
             self.landscapeArtImageView.layer.masksToBounds = YES;
             self.landscapeArtImageView.clipsToBounds = YES;
             [self ytmu_updateLandscapeMetadata];
-            self.landscapeInfoPanel.frame = CGRectMake(margin + coverS + 12, coverY + 2, W - margin * 2 - coverS - 12, 48);
-            self.landscapeTitleLabel.frame = CGRectMake(0, 0, CGRectGetWidth(self.landscapeInfoPanel.bounds), 22);
-            self.landscapeArtistLabel.frame = CGRectMake(0, 24, CGRectGetWidth(self.landscapeInfoPanel.bounds), 16);
-            // Progress + times above the transport, transport at the bottom.
-            CGFloat transH = 52;
-            CGFloat barBottom = H - safeBottomP - transH - 26;
-            CGFloat timesY = barBottom - 30;
+            CGRect infoFrame = CGRectMake(margin + coverS + 12, coverY + 2,
+                                          MAX(0., W - margin * 2 - coverS - 12), 48);
+            self.landscapeInfoPanel.frame = infoFrame;
+            self.landscapeTitleLabel.frame = CGRectMake(0, 0, CGRectGetWidth(infoFrame), 22);
+            self.landscapeArtistLabel.frame = CGRectMake(0, 24, CGRectGetWidth(infoFrame), 16);
+
+            CGFloat iconS = 44, playD = 52, tGap = 28;
+            CGFloat transH = playD;
+            // Transport's bottom edge sits 8pt above the bottom safe area.
+            CGFloat transY = MAX(coverY + coverS + 16, H - safeBottomP - transH - 8);
+            CGFloat totalBtnW = iconS + playD + iconS + tGap * 2;
+            CGFloat btnX0 = floor((W - totalBtnW) / 2.0);
+            self.landscapePrevButton.frame = CGRectMake(btnX0, transY + 4, iconS, iconS);
+            self.landscapePlayButton.frame = CGRectMake(btnX0 + iconS + tGap, transY, playD, playD);
+            self.landscapeNextButton.frame = CGRectMake(btnX0 + iconS + tGap + playD + tGap, transY + 4, iconS, iconS);
+            self.landscapePlayButton.layer.cornerRadius = playD / 2.0;
+
+            // Progress lives INSIDE infoPanel's column space in landscape;
+            // in portrait the track/fill/knob/labels are laid out in view
+            // coordinates just above the transport.
+            CGFloat trackW = W - margin * 2;
+            CGFloat trackY = transY - 26;
+            CGFloat timesY = trackY - 16;
             self.landscapeElapsedLabel.frame = CGRectMake(margin, timesY, 60, 12);
             self.landscapeTotalLabel.frame = CGRectMake(W - margin - 60, timesY, 60, 12);
-            CGFloat trackY = timesY + 16;
-            CGFloat trackW = W - margin * 2;
             self.landscapeProgressTrack.frame = CGRectMake(margin, trackY, trackW, 3);
             CGFloat prog = 0, tot = 0, cur = 0;
             if (g_activePlayer && [g_activePlayer respondsToSelector:@selector(currentVideoTotalMediaTime)]) {
@@ -4359,19 +4375,13 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
             CGFloat knobS = 8;
             CGFloat knobX = MIN(MAX(fillW - knobS / 2.0, 0), MAX(0., trackW - knobS));
             self.landscapeProgressKnob.frame = CGRectMake(knobX, trackY + (3 - knobS) / 2.0, knobS, knobS);
-            CGFloat tY = barBottom + 14;
-            CGFloat iconS = 44, playD = 52, tGap = 28;
-            CGFloat totalBtnW = iconS + playD + iconS + tGap * 2;
-            CGFloat btnX0 = floor((W - totalBtnW) / 2.0);
-            self.landscapePrevButton.frame = CGRectMake(btnX0, tY + 4, iconS, iconS);
-            self.landscapePlayButton.frame = CGRectMake(btnX0 + iconS + tGap, tY, playD, playD);
-            self.landscapeNextButton.frame = CGRectMake(btnX0 + iconS + tGap + playD + tGap, tY + 4, iconS, iconS);
-            self.landscapePlayButton.layer.cornerRadius = playD / 2.0;
+
             [self.view bringSubviewToFront:self.landscapeArtPanel];
             [self.view bringSubviewToFront:self.landscapeInfoPanel];
             mergedTop = coverY + coverS + 16;
-            mergedBottom = (H - (trackY - 14)) ;
-            self.tableView.frame = CGRectMake(0, mergedTop, W, H - mergedTop - mergedBottom);
+            mergedBottom = H - (timesY - 8);
+            CGFloat tableH = MAX(0., H - mergedTop - mergedBottom);
+            self.tableView.frame = CGRectMake(0, mergedTop, W, tableH);
         } else {
             self.landscapeArtPanel.hidden = YES;
             self.landscapeInfoPanel.hidden = YES;
@@ -4526,7 +4536,14 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
     // whole-page morph. Reduced motion keeps the stock appearance; the
     // modal paths own their own presentation animations and skip this.
     if (!UIAccessibilityIsReduceMotionEnabled() && !(self.isModal)) {
+        // Compensate position with the anchorPoint change: without it the
+        // whole panel shifts by half its height for the rest of the
+        // session (Build 510's offset bug).
+        CGPoint oldAnchor = self.view.layer.anchorPoint;
+        CGPoint oldPos = self.view.layer.position;
         self.view.layer.anchorPoint = CGPointMake(.5, 1);
+        self.view.layer.position = CGPointMake(oldPos.x + (oldAnchor.x - .5) * CGRectGetWidth(self.view.bounds),
+                                               oldPos.y + (oldAnchor.y - 1) * CGRectGetHeight(self.view.bounds));
         self.view.transform = CGAffineTransformMakeScale(.94, .94);
         self.view.alpha = .85;
         [UIView animateWithDuration:.45 delay:0 usingSpringWithDamping:.84 initialSpringVelocity:.25
@@ -4535,7 +4552,8 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
             self.view.transform = CGAffineTransformIdentity;
             self.view.alpha = 1;
         } completion:^(__unused BOOL finished) {
-            self.view.layer.anchorPoint = CGPointMake(.5, .5);
+            self.view.layer.anchorPoint = oldAnchor;
+            self.view.layer.position = oldPos;
         }];
     }
     // Appearing IS a new open, so the rotate/pref close latch is dropped here:

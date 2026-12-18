@@ -94,11 +94,21 @@ static void Enter(UIView*v){
     // mini-bar-shaped rest pose (scale anchored bottom, .92) while the
     // cover snapshot grows, so cover + title + controls rise together
     // instead of the cover popping over a flat fade.
+    // anchorPoint without position compensation shifts the layer by half
+    // its height (Build 510: everything offset after the morph). Move
+    // position with the anchor so the frame stays put; restore both.
+    CGPoint oldAnchor=v.layer.anchorPoint;
+    CGPoint oldPos=v.layer.position;
     v.layer.anchorPoint=CGPointMake(.5,1);
+    v.layer.position=CGPointMake(oldPos.x+(oldAnchor.x-.5)*CGRectGetWidth(v.bounds),
+                                  oldPos.y+(oldAnchor.y-1)*CGRectGetHeight(v.bounds));
     v.alpha=0;v.transform=CGAffineTransformMakeScale(.92,.92);
     [UIView animateWithDuration:.5 delay:0 usingSpringWithDamping:.86 initialSpringVelocity:.24 options:UIViewAnimationOptionAllowUserInteraction animations:^{
         v.alpha=1;v.transform=CGAffineTransformIdentity;
-    }completion:^(__unused BOOL f){v.layer.anchorPoint=CGPointMake(.5,.5);}];
+    }completion:^(__unused BOOL f){
+        v.layer.anchorPoint=oldAnchor;
+        v.layer.position=oldPos;
+    }];
     // Continuous mini-to-full morph (Vitrine): snapshot the mini bar's
     // cover (40pt tile, bottom-left of the bar) and grow it into the full
     // player's cover rect while the sheet springs in. The mini bar itself
@@ -195,12 +205,18 @@ static UIImage *YTMUBlurredArtwork(UIImage *img){
         // Whole-page collapse toward the mini bar dock (bottom-anchored),
         // mirroring Enter: the sheet shrinks down as the cover spring runs.
         UIView *root=self.view;
+        CGPoint oldAnchor=root.layer.anchorPoint;
+        CGPoint oldPos=root.layer.position;
         root.layer.anchorPoint=CGPointMake(.5,1);
+        root.layer.position=CGPointMake(oldPos.x+(oldAnchor.x-.5)*CGRectGetWidth(root.bounds),
+                                          oldPos.y+(oldAnchor.y-1)*CGRectGetHeight(root.bounds));
         [UIView animateWithDuration:.45 delay:0 usingSpringWithDamping:.88 initialSpringVelocity:.2 options:UIViewAnimationOptionAllowUserInteraction animations:^{
             root.transform=CGAffineTransformMakeScale(.94,.94);
             root.alpha=.7;
         }completion:^(__unused BOOL f){
-            root.transform=CGAffineTransformIdentity;root.alpha=1;root.layer.anchorPoint=CGPointMake(.5,.5);
+            root.transform=CGAffineTransformIdentity;root.alpha=1;
+            root.layer.anchorPoint=oldAnchor;
+            root.layer.position=oldPos;
         }];
         artwork.transform=CGAffineTransformMakeScale(.97,.97);artwork.alpha=.85;
         [UIView animateWithDuration:.4 delay:0 usingSpringWithDamping:.88 initialSpringVelocity:.2 options:UIViewAnimationOptionAllowUserInteraction animations:^{artwork.transform=CGAffineTransformIdentity;artwork.alpha=1;}completion:nil];
