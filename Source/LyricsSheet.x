@@ -4306,8 +4306,13 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
         // Reuses the landscape chrome views (already wired with their
         // targets); only frames differ. Any other portrait instance keeps
         // the stock full-bounds table exactly as before.
-        BOOL mergedPortrait = self.isModal && self.modalPresentationStyle == UIModalPresentationFullScreen
-            && YTMULGFeatureEnabled(@"lyricsV2Enabled");
+        // Always trigger the merged layout in portrait when lyrics glass
+        // is on: the fullscreen modal fallback AND the embedded panel
+        // instance while it is actually on screen. Gating on the modal
+        // style alone made it fire only when YT's panel path failed.
+        BOOL mergedPortrait = YTMULGFeatureEnabled(@"lyricsV2Enabled")
+            && ((self.isModal && self.modalPresentationStyle == UIModalPresentationFullScreen)
+                || (!self.isModal && self.view.window && !self.view.hidden && self.view.alpha > .05));
         CGFloat mergedTop = 0, mergedBottom = 0;
         if (mergedPortrait) {
             CGFloat safeTopP = 0, safeBottomP = 0;
@@ -4335,32 +4340,36 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
             self.landscapeArtImageView.layer.masksToBounds = YES;
             self.landscapeArtImageView.clipsToBounds = YES;
             [self ytmu_updateLandscapeMetadata];
-            CGRect infoFrame = CGRectMake(margin + coverS + 12, coverY + 2,
+            CGFloat infoX = margin + coverS + 12;
+            CGFloat infoY = coverY + 2;
+            CGRect infoFrame = CGRectMake(infoX, infoY,
                                           MAX(0., W - margin * 2 - coverS - 12), 48);
             self.landscapeInfoPanel.frame = infoFrame;
             self.landscapeTitleLabel.frame = CGRectMake(0, 0, CGRectGetWidth(infoFrame), 22);
             self.landscapeArtistLabel.frame = CGRectMake(0, 24, CGRectGetWidth(infoFrame), 16);
 
+            // Title/artist/progress/labels/buttons are ALL children of
+            // landscapeInfoPanel, so their frames are in INFOPANEL
+            // coordinates. Framing them in view coordinates (the Build
+            // 511 bug) offset everything by (infoX, infoY): elapsed
+            // drifted right, total fell offscreen, transport sank below
+            // the screen. Convert: localX = viewX - infoX, localY likewise.
             CGFloat iconS = 44, playD = 52, tGap = 28;
             CGFloat transH = playD;
-            // Transport's bottom edge sits 8pt above the bottom safe area.
             CGFloat transY = MAX(coverY + coverS + 16, H - safeBottomP - transH - 8);
             CGFloat totalBtnW = iconS + playD + iconS + tGap * 2;
             CGFloat btnX0 = floor((W - totalBtnW) / 2.0);
-            self.landscapePrevButton.frame = CGRectMake(btnX0, transY + 4, iconS, iconS);
-            self.landscapePlayButton.frame = CGRectMake(btnX0 + iconS + tGap, transY, playD, playD);
-            self.landscapeNextButton.frame = CGRectMake(btnX0 + iconS + tGap + playD + tGap, transY + 4, iconS, iconS);
+            self.landscapePrevButton.frame = CGRectMake(btnX0 - infoX, transY + 4 - infoY, iconS, iconS);
+            self.landscapePlayButton.frame = CGRectMake(btnX0 + iconS + tGap - infoX, transY - infoY, playD, playD);
+            self.landscapeNextButton.frame = CGRectMake(btnX0 + iconS + tGap + playD + tGap - infoX, transY + 4 - infoY, iconS, iconS);
             self.landscapePlayButton.layer.cornerRadius = playD / 2.0;
 
-            // Progress lives INSIDE infoPanel's column space in landscape;
-            // in portrait the track/fill/knob/labels are laid out in view
-            // coordinates just above the transport.
             CGFloat trackW = W - margin * 2;
             CGFloat trackY = transY - 26;
             CGFloat timesY = trackY - 16;
-            self.landscapeElapsedLabel.frame = CGRectMake(margin, timesY, 60, 12);
-            self.landscapeTotalLabel.frame = CGRectMake(W - margin - 60, timesY, 60, 12);
-            self.landscapeProgressTrack.frame = CGRectMake(margin, trackY, trackW, 3);
+            self.landscapeElapsedLabel.frame = CGRectMake(margin - infoX, timesY - infoY, 60, 12);
+            self.landscapeTotalLabel.frame = CGRectMake(W - margin - 60 - infoX, timesY - infoY, 60, 12);
+            self.landscapeProgressTrack.frame = CGRectMake(margin - infoX, trackY - infoY, trackW, 3);
             CGFloat prog = 0, tot = 0, cur = 0;
             if (g_activePlayer && [g_activePlayer respondsToSelector:@selector(currentVideoTotalMediaTime)]) {
                 tot = g_activePlayer.currentVideoTotalMediaTime;
@@ -4374,14 +4383,19 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
             self.landscapeTotalLabel.text = [self ytmu_formatTime:tot];
             CGFloat knobS = 8;
             CGFloat knobX = MIN(MAX(fillW - knobS / 2.0, 0), MAX(0., trackW - knobS));
-            self.landscapeProgressKnob.frame = CGRectMake(knobX, trackY + (3 - knobS) / 2.0, knobS, knobS);
+            self.landscapeProgressKnob.frame = CGRectMake(margin - infoX + knobX, trackY - infoY + (3 - knobS) / 2.0, knobS, knobS);
 
-            [self.view bringSubviewToFront:self.landscapeArtPanel];
-            [self.view bringSubviewToFront:self.landscapeInfoPanel];
             mergedTop = coverY + coverS + 16;
             mergedBottom = H - (timesY - 8);
             CGFloat tableH = MAX(0., H - mergedTop - mergedBottom);
             self.tableView.frame = CGRectMake(0, mergedTop, W, tableH);
+            // The art panel spans the whole view and accepts touches: it
+            // must sit BEHIND the table or every lyric row is unclickable
+            // (Build 511 screenshot). The transport lives below the
+            // table's frame, so buttons still hit-test through.
+            [self.view bringSubviewToFront:self.landscapeArtPanel];
+            [self.view bringSubviewToFront:self.tableView];
+            if (self.fpsLabel) [self.view bringSubviewToFront:self.fpsLabel];
         } else {
             self.landscapeArtPanel.hidden = YES;
             self.landscapeInfoPanel.hidden = YES;

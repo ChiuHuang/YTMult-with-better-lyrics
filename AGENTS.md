@@ -27,6 +27,7 @@
   `Open / pending`: only what is genuinely not done.
 
 Current:
+- `[DONE] ses_merged_touch | merged portrait frames converted to infoPanel-local coordinates, art panel no longer fronts the table (touches pass), trigger widened to on-screen embedded instance; device verification pending.`
 - `[DONE] ses_morph_offset | all anchorPoint morphs now compensate layer.position and restore both; merged portrait frames are explicit portrait coordinates with transport clamped inside the bottom safe area; device verification pending.`
 - `[DONE] ses_ui_next | mini mount itself squared to 36pt centered (child reshape cannot change silhouette), lyrics small cover clipped to its band; backdrop/lyrics text drift is the existing drift animation, device verification pending.`
 - `[DONE] ses_ui_next | next UI step: verify whole-page morph not clipping controls + volume pill spacing | files: Source/FullPlayerLiquidGlassV2.xm | next: review current transforms`
@@ -441,6 +442,7 @@ reader needs.
   real data needs real fixtures (`_extract_video_id` is exactly 11 chars).
 
 ## Done recently (digest — details are in the commit messages, `git show <sha>`)
+- `Merged panel coordinates (511 fix)` — landscape chrome children live in infoPanel space; portrait frames were set in view space, offsetting elapsed/total/transport by the panel origin, and the full-frame art panel sat in front blocking touches. Frames converted, z-order fixed, trigger widened.
 - `Morph anchor offsets (510 fix)` — changing anchorPoint without moving position shifted layers by half their height; all three morph sites now compensate and restore. Merged portrait chrome frames are portrait-space now, transport clamped to the bottom safe area.
 - `Mini shape + lyrics bleed` — the 48x27 mount is squared to a centered 36pt tile (the mount, not the child, is the clip); lyrics merged cover stays clipped in its top band and shares only the maxres image with the backdrop.
 - `UI batch (all remaining)` — embedded panel springs in bottom-anchored, home gets a song-tint wash behind the first scroll view, mini border follows the song hue, provider switching crossfades with a label pulse; one verify + one commit.
