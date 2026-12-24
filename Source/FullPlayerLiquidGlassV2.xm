@@ -118,7 +118,7 @@ static void Enter(UIView*v){
     // cached artwork image at the morph's start frame.
     NSMutableArray *stack=[NSMutableArray arrayWithObject:v];
     UIView *artwork=nil;
-    while(stack.count){UIView *u=stack.lastObject;[stack removeLastObject];if([u isKindOfClass:UIImageView.class]&&((UIImageView*)u).image&&CGRectGetWidth(u.bounds)>=240){artwork=u;break;}[stack addObjectsFromArray:u.subviews];}
+    while(stack.count){UIView *u=stack.lastObject;[stack removeLastObject];if(u.tag!=7317&&[u isKindOfClass:UIImageView.class]&&((UIImageView*)u).image&&CGRectGetWidth(u.bounds)>=240){artwork=u;break;}[stack addObjectsFromArray:u.subviews];}
     if(artwork){
         UIImage *coverImg=YTMULGCurrentArtwork()?:((UIImageView*)artwork).image;
         CGRect startRect=[artwork convertRect:artwork.bounds toView:nil];
@@ -148,10 +148,20 @@ static void Enter(UIView*v){
         if(coverImg&&!CGRectIsEmpty(miniRect)&&!CGRectIsEmpty(startRect)){
             UIImageView *snap=[[UIImageView alloc]initWithImage:coverImg];
             snap.contentMode=UIViewContentModeScaleAspectFill; snap.clipsToBounds=YES;
+            snap.userInteractionEnabled=NO; snap.tag=7317;
             snap.layer.cornerRadius=7; snap.layer.cornerCurve=kCACornerCurveContinuous;
             snap.frame=[v convertRect:miniRect fromView:nil];
             [v addSubview:snap];
             artwork.alpha=0;
+            // Failsafe removal: a torn-down morph (quick dismiss) can
+            // miss the animation completion, leaving the snapshot
+            // parked at the mini rect -- the top-left ghost circle.
+            __weak UIImageView *weakSnap=snap;
+            __weak UIView *weakArt=artwork;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(1.2*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+                if(weakSnap)[weakSnap removeFromSuperview];
+                if(weakArt)weakArt.alpha=1;
+            });
             // No crossfade on the snapshot: fading it out over the still-
             // laying-out real cover showed BOTH covers for a few frames
             // (the previous song's frame ghosting through, Build 503
@@ -198,9 +208,13 @@ static UIImage *YTMUBlurredArtwork(UIImage *img){
     // runs on the next window entry; here the cover springs .97 -> 1 -> done
     // so the dismissal reads as the cover folding back, not a hard cut.
     if(!PlayerV2()||UIAccessibilityIsReduceMotionEnabled())return;
+    // A morph snapshot still parked here would be found as "artwork"
+    // below (>=240 wide at full size) and animated instead of removed.
+    UIView *staleSnap=[self.view viewWithTag:7317];
+    if(staleSnap)[staleSnap removeFromSuperview];
     NSMutableArray *stack=[NSMutableArray arrayWithObject:self.view];
     UIView *artwork=nil;
-    while(stack.count){UIView *u=stack.lastObject;[stack removeLastObject];if([u isKindOfClass:UIImageView.class]&&((UIImageView*)u).image&&CGRectGetWidth(u.bounds)>=240){artwork=u;break;}[stack addObjectsFromArray:u.subviews];}
+    while(stack.count){UIView *u=stack.lastObject;[stack removeLastObject];if(u.tag!=7317&&[u isKindOfClass:UIImageView.class]&&((UIImageView*)u).image&&CGRectGetWidth(u.bounds)>=240){artwork=u;break;}[stack addObjectsFromArray:u.subviews];}
     if(artwork){
         // Whole-page collapse toward the mini bar dock (bottom-anchored),
         // mirroring Enter: the sheet shrinks down as the cover spring runs.

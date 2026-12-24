@@ -3003,6 +3003,8 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
     return cleaned.length ? cleaned : raw;
 }
 
+static BOOL YTMUIsMetadataJunkText(NSString *txt);
+
 // The download's own file name is "<author> - <title>" (the same join the
 // downloader uses), and offline it is the last identity available. Split at the
 // LAST " - " so an author containing a dash cannot eat the song name; a name
@@ -3068,11 +3070,10 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
     // scrape the now-playing labels. It only fills gaps, never overwrites.
     if (!title.length || !artist.length) {
         [self ytmu_updateLandscapeMetadataFromNowPlayingLabels];
-        if (!title.length && self.landscapeTitleLabel.text.length &&
-            ![self.landscapeTitleLabel.text isEqualToString:@"Now Playing"]) {
+        if (!title.length && !YTMUIsMetadataJunkText(self.landscapeTitleLabel.text)) {
             title = self.landscapeTitleLabel.text;
         }
-        if (!artist.length && self.landscapeArtistLabel.text.length) {
+        if (!artist.length && !YTMUIsMetadataJunkText(self.landscapeArtistLabel.text)) {
             artist = self.landscapeArtistLabel.text;
         }
     }
@@ -3127,8 +3128,34 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
     self.songMetaVideoID = videoID;
 }
 
+// Exact-match UI chrome words that are never a song title/artist. The
+// now-playing scrape once promoted a Retry button's label ("重試" in the
+// Build 512 screenshot) to the header title and it stuck, because the
+// needTitle check only treated empty/"Now Playing" as missing.
+static BOOL YTMUIsMetadataJunkText(NSString *txt) {
+    if (!txt.length) return YES;
+    NSString *low = [txt stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+    if (!low.length) return YES;
+    if ([low isEqualToString:@"now playing"]) return YES;
+    // Retry / try-again family (the Build 512 "重試" title).
+    if ([low isEqualToString:@"retry"] || [low isEqualToString:@"try again"] ||
+        [low isEqualToString:@"try again?"] || [low hasPrefix:@"retry "] ||
+        [low isEqualToString:@"reload"]) return YES;
+    // Generic chrome verbs.
+    for (NSString *w in @[@"cancel", @"close", @"back", @"ok", @"done", @"yes", @"no",
+                          @"取消", @"關閉", @"关闭", @"返回", @"確定", @"确定", @"完成",
+                          @"重試", @"重试", @"再試す", @"もう一度", @"再試行"]) {
+        if ([low isEqualToString:w]) return YES;
+    }
+    return NO;
+}
+
 - (void)ytmu_collectNowPlayingLabelsIn:(UIView *)view depth:(NSInteger)depth out:(NSMutableArray *)out {
     if (!view || depth > 7) return;
+    // A button's title label is chrome ("Retry"), never metadata: do not
+    // scrape inside buttons at all.
+    if ([view isKindOfClass:[UIButton class]]) return;
     // The Sing mode bar's buttons are UILabels ("Vocals only", "Normal",
     // "Background only"). When it sits over the player the metadata scrape
     // picked the first two as the song title and artist -- skip OUR control
@@ -3157,11 +3184,10 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
                             [low containsString:@"采样"] || [low containsString:@"採樣"] ||
                             [low containsString:@"音质"] || [low containsString:@"音質"] ||
                             [low containsString:@"web/"]);
-            BOOL junk = quality ||
+            BOOL junk = quality || YTMUIsMetadataJunkText(txt) ||
                         ([txt containsString:@"歌詞"] || [txt containsString:@"歌词"] ||
                          [low containsString:@"lyric"] || [low containsString:@"unavailable"] ||
-                         [txt containsString:@"沒有歌詞"] || [txt containsString:@"没有歌词"] ||
-                         [txt isEqualToString:@"Now Playing"]);
+                         [txt containsString:@"沒有歌詞"] || [txt containsString:@"没有歌词"]);
             // Skip time labels like "1:23" / "1:23 / 4:56".
             if (!junk) {
                 NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"0123456789: /-"];
@@ -3180,9 +3206,8 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
 }
 
 - (void)ytmu_updateLandscapeMetadataFromNowPlayingLabels {
-    BOOL needTitle = (self.landscapeTitleLabel.text.length == 0 ||
-                      [self.landscapeTitleLabel.text isEqualToString:@"Now Playing"]);
-    BOOL needArtist = (self.landscapeArtistLabel.text.length == 0);
+    BOOL needTitle = YTMUIsMetadataJunkText(self.landscapeTitleLabel.text);
+    BOOL needArtist = YTMUIsMetadataJunkText(self.landscapeArtistLabel.text);
     if (!needTitle && !needArtist) return;
     // The now-playing VC is the primary source, but it can be swapped out
     // (expanded/collapsed player); the topmost VC covers those cases.
@@ -4409,18 +4434,38 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
             [self ytmu_updateLandscapeMetadata];
             CGFloat infoX = margin + coverS + 12;
             CGFloat infoY = coverY + 2;
-            CGRect infoFrame = CGRectMake(infoX, infoY,
-                                          MAX(0., W - margin * 2 - coverS - 12), 48);
-            self.landscapeInfoPanel.frame = infoFrame;
-            self.landscapeTitleLabel.frame = CGRectMake(0, 0, CGRectGetWidth(infoFrame), 22);
-            self.landscapeArtistLabel.frame = CGRectMake(0, 24, CGRectGetWidth(infoFrame), 16);
+            // The info panel spans the WHOLE view in merged portrait, so
+            // every child's frame below is in view coordinates. The old
+            // 48pt-high panel at the top drew its overflow children
+            // (masksToBounds is NO) but UIKit hit-testing never reaches
+            // a subview outside its parent's bounds: the transport,
+            // progress and volume stack at the bottom were visible yet
+            // untappable, and the play button read as cut off at the
+            // screen edge (Build 512 screenshot). Full bounds fixes
+            // drawing and hit-testing with the same frames. The
+            // landscape branch reframes the panel itself every pass, so
+            // sharing the views stays safe.
+            self.landscapeInfoPanel.frame = self.view.bounds;
+            self.landscapeInfoPanel.userInteractionEnabled = YES;
+            CGFloat titleW = MAX(0., W - infoX - margin - 44);
+            self.landscapeTitleLabel.frame = CGRectMake(infoX, infoY, titleW, 22);
+            self.landscapeArtistLabel.frame = CGRectMake(infoX, infoY + 24, titleW, 16);
 
-            // Title/artist/progress/labels/buttons are ALL children of
-            // landscapeInfoPanel, so their frames are in INFOPANEL
-            // coordinates. Framing them in view coordinates (the Build
-            // 511 bug) offset everything by (infoX, infoY): elapsed
-            // drifted right, total fell offscreen, transport sank below
-            // the screen. Convert: localX = viewX - infoX, localY likewise.
+            // Fixed close for the merged page (Apple Music chevron
+            // spot, top-right here next to the small cover): the header
+            // X lives inside the scrolling table and is gone as soon as
+            // the lyrics scroll to the sung line -- that was the
+            // missing close button in the Build 512 screenshot.
+            self.landscapeExitButton.hidden = NO;
+            self.landscapeExitButton.frame = CGRectMake(W - margin - 32, coverY, 32, 32);
+            self.landscapeExitButton.layer.cornerRadius = 16;
+            UIButton *headerClose = YTMUHeaderCloseButton(self.tableView.tableHeaderView);
+            if (headerClose) headerClose.hidden = YES;
+            UIView *grabber = YTMUGrabberView(self.view);
+            if (grabber) grabber.hidden = YES;
+            if (safeBottomP == 0 && self.view.window) {
+                safeBottomP = self.view.window.safeAreaInsets.bottom;
+            }
             CGFloat iconS = 44, playD = 52, tGap = 28;
             CGFloat transH = playD;
             CGFloat volH = 30;
@@ -4429,17 +4474,17 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
             CGFloat transY = MAX(coverY + coverS + 44, H - safeBottomP - needBottom);
             CGFloat totalBtnW = iconS + playD + iconS + tGap * 2;
             CGFloat btnX0 = floor((W - totalBtnW) / 2.0);
-            self.landscapePrevButton.frame = CGRectMake(btnX0 - infoX, transY + 4 - infoY, iconS, iconS);
-            self.landscapePlayButton.frame = CGRectMake(btnX0 + iconS + tGap - infoX, transY - infoY, playD, playD);
-            self.landscapeNextButton.frame = CGRectMake(btnX0 + iconS + tGap + playD + tGap - infoX, transY + 4 - infoY, iconS, iconS);
+            self.landscapePrevButton.frame = CGRectMake(btnX0, transY + 4, iconS, iconS);
+            self.landscapePlayButton.frame = CGRectMake(btnX0 + iconS + tGap, transY, playD, playD);
+            self.landscapeNextButton.frame = CGRectMake(btnX0 + iconS + tGap + playD + tGap, transY + 4, iconS, iconS);
             self.landscapePlayButton.layer.cornerRadius = playD / 2.0;
 
             CGFloat trackW = W - margin * 2;
             CGFloat trackY = transY - 26;
             CGFloat timesY = trackY - 16;
-            self.landscapeElapsedLabel.frame = CGRectMake(margin - infoX, timesY - infoY, 60, 12);
-            self.landscapeTotalLabel.frame = CGRectMake(W - margin - 60 - infoX, timesY - infoY, 60, 12);
-            self.landscapeProgressTrack.frame = CGRectMake(margin - infoX, trackY - infoY, trackW, 3);
+            self.landscapeElapsedLabel.frame = CGRectMake(margin, timesY, 60, 12);
+            self.landscapeTotalLabel.frame = CGRectMake(W - margin - 60, timesY, 60, 12);
+            self.landscapeProgressTrack.frame = CGRectMake(margin, trackY, trackW, 3);
             CGFloat prog = 0, tot = 0, cur = 0;
             if (g_activePlayer && [g_activePlayer respondsToSelector:@selector(currentVideoTotalMediaTime)]) {
                 tot = g_activePlayer.currentVideoTotalMediaTime;
@@ -4453,18 +4498,18 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
             self.landscapeTotalLabel.text = [self ytmu_formatTime:tot];
             CGFloat knobS = 8;
             CGFloat knobX = MIN(MAX(fillW - knobS / 2.0, 0), MAX(0., trackW - knobS));
-            self.landscapeProgressKnob.frame = CGRectMake(margin - infoX + knobX, trackY - infoY + (3 - knobS) / 2.0, knobS, knobS);
+            self.landscapeProgressKnob.frame = CGRectMake(margin + knobX, trackY + (3 - knobS) / 2.0, knobS, knobS);
 
             // Apple Music bottom stack under transport (screenshot 1):
             // volume slider, then lyric-mode / airplay-space / queue row.
             CGFloat volY = transY + transH + 14;
             self.mergedVolumeView.hidden = NO;
-            self.mergedVolumeView.frame = CGRectMake(margin - infoX, volY - infoY, trackW, volH);
+            self.mergedVolumeView.frame = CGRectMake(margin, volY, trackW, volH);
             CGFloat botY = volY + volH + 10;
             self.mergedLyricButton.hidden = NO;
             self.mergedQueueButton.hidden = NO;
-            self.mergedLyricButton.frame = CGRectMake(margin - infoX, botY - infoY, bottomRowH, bottomRowH);
-            self.mergedQueueButton.frame = CGRectMake(W - margin - bottomRowH - infoX, botY - infoY, bottomRowH, bottomRowH);
+            self.mergedLyricButton.frame = CGRectMake(margin, botY, bottomRowH, bottomRowH);
+            self.mergedQueueButton.frame = CGRectMake(W - margin - bottomRowH, botY, bottomRowH, bottomRowH);
             for (UIView *sv in self.mergedVolumeView.subviews) {
                 if ([sv isKindOfClass:[UISlider class]]) {
                     UISlider *sl = (UISlider *)sv;
@@ -4484,6 +4529,7 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
             // table's frame, so buttons still hit-test through.
             [self.view bringSubviewToFront:self.landscapeArtPanel];
             [self.view bringSubviewToFront:self.tableView];
+            [self.view bringSubviewToFront:self.landscapeExitButton];
             if (self.fpsLabel) [self.view bringSubviewToFront:self.fpsLabel];
         } else {
             self.landscapeArtPanel.hidden = YES;
@@ -7230,10 +7276,19 @@ static void __attribute__((unused)) YTMUAttemptFallbackPresent(NSString *resolve
             UIImageView *snap = [[UIImageView alloc] initWithImage:coverImage];
             snap.contentMode = UIViewContentModeScaleAspectFill;
             snap.clipsToBounds = YES;
+            snap.userInteractionEnabled = NO;
+            snap.tag = 8901;
             snap.layer.cornerRadius = 28;
             snap.layer.cornerCurve = kCACornerCurveContinuous;
             snap.frame = [lyricsVC.view convertRect:coverFrame fromView:nil];
             [lyricsVC.view addSubview:snap];
+            // Failsafe: if the presentation/animation is torn down
+            // mid-morph (quick dismiss, rotation), the completion may
+            // never remove the snapshot -- the stuck circle in the
+            // Build 512 screenshot. Guaranteed removal either way.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [snap removeFromSuperview];
+            });
             [UIView animateWithDuration:.5 delay:0 usingSpringWithDamping:.86 initialSpringVelocity:.25
                                 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                              animations:^{
