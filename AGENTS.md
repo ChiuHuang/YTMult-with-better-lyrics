@@ -27,6 +27,7 @@
   `Open / pending`: only what is genuinely not done.
 
 Current:
+- `[DONE] ses_fullscreen_lyrics | merged portrait lyrics now present as our fullscreen modal (original player fully covered) instead of YT's embedded panel sheet; leftover embedded instance collapses first; scrape dedupe bug fixed (dict-array containsObject with string) and album-suffix junk + title==artist rejected in metadata chain; device verification pending.`
 - `[DONE] ses_am_player2 | Build 512 residuals fixed: metadata scrape rejects buttons + exact junk words (Retry/重試) and re-scrapes a stuck junk title; merged portrait chrome moved into a full-bounds info panel (children drawn AND hit-testable, view coordinates) with a fixed top-right close and no duplicate header X/grabber; both morph snapshots get a 1.2s failsafe removal; device verification pending.`
 - `[DONE] ses_am_player | rebuild fullscreen player as one Apple Music-style merged page from screenshots (cover+title, lyrics, progress/transport/volume/bottom row) | files: Source/LyricsSheet.x, Source/FullPlayerLiquidGlassV2.xm | next: implement after mapping current hooks and metadata sources`
 - `[DONE] ses_merged_touch | merged portrait frames converted to infoPanel-local coordinates, art panel no longer fronts the table (touches pass), trigger widened to on-screen embedded instance; device verification pending.`

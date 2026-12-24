@@ -3041,6 +3041,12 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt);
     // title is the video title, so it never outranks the server's.
     NSString *title = self.lastSongTitle.length ? self.lastSongTitle : nil;
     NSString *artist = self.lastSongArtist.length ? self.lastSongArtist : nil;
+    // A junk "server" title (album-panel label cached upstream, Build
+    // 514) or title==artist falls through to videoDetails/scrape below
+    // instead of being written back over the header every layout pass.
+    if (YTMUIsMetadataJunkText(title)) title = nil;
+    if (YTMUIsMetadataJunkText(artist)) artist = nil;
+    if (title.length && [title isEqualToString:artist]) artist = nil;
     if (!title.length || !artist.length) {
         @try {
             YTPlayerViewController *player = g_activePlayer;
@@ -3138,6 +3144,10 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
         [NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
     if (!low.length) return YES;
     if ([low isEqualToString:@"now playing"]) return YES;
+    // Album/playlist panel labels ("「現主時」合輯" peek sheet under the
+    // player) are in the same hierarchy the scrape walks, at header
+    // font sizes: never a song title or artist.
+    if (low.length > 2 && [low hasSuffix:@"合輯"]) return YES;
     // Retry / try-again family (the Build 512 "重試" title).
     if ([low isEqualToString:@"retry"] || [low isEqualToString:@"try again"] ||
         [low isEqualToString:@"try again?"] || [low hasPrefix:@"retry "] ||
@@ -3236,8 +3246,15 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
     // Dedupe, keeping the live flag: the title must be a real (non-live)
     // label, the artist slot may fall back to the live badge.
     NSMutableArray *ordered = [NSMutableArray array];
+    NSMutableSet *seenTexts = [NSMutableSet set];
     for (NSDictionary *d in found) {
-        if (![ordered containsObject:d[@"text"]]) [ordered addObject:d];
+        // Was containsObject: on the dict array with a string argument --
+        // never matched, so the same text could fill BOTH slots (the
+        // Build 514 "「現主時」合輯 / 「現主時」合輯" title+artist).
+        if (![seenTexts containsObject:d[@"text"]]) {
+            [seenTexts addObject:d[@"text"]];
+            [ordered addObject:d];
+        }
     }
     NSString *pickedTitle = nil;
     NSString *pickedArtist = nil;
@@ -7178,8 +7195,29 @@ static void __attribute__((unused)) YTMUAttemptFallbackPresent(NSString *resolve
         return;
     }
     if (isLyricsViewVisibleOnScreen()) {
-        sendDebugLog(@"[MUSIC] Native lyrics panel already visible on screen, skipping fallback");
-        return;
+        // Merged fullscreen wants OUR modal page, not the embedded
+        // panel: a leftover embedded instance (opened before the glass
+        // pref flipped, or by an older build) collapses first, then the
+        // fullscreen presentation below proceeds. An already-presented
+        // modal instance is handled by the existing-instance branch
+        // further down, so only non-modal owners collapse here.
+        BOOL wantMerged = !YTMUIsInterfaceLandscape() && YTMULGFeatureEnabled(@"lyricsV2Enabled");
+        UIViewController *topNow = topMostViewController();
+        BOOL modalAlreadyUp = topNow && ([topNow isKindOfClass:[YTMULyricsViewController class]] ||
+                                         [topNow.presentedViewController isKindOfClass:[YTMULyricsViewController class]]);
+        if (wantMerged && !modalAlreadyUp) {
+            UIWindow *win = [UIApplication sharedApplication].keyWindow;
+            UIView *embedded = win ? [win viewWithTag:9999] : nil;
+            UIViewController *owner = embedded ? [embedded _viewControllerForAncestor] : nil;
+            if ([owner isKindOfClass:[YTMULyricsViewController class]]) {
+                YTMULyricsViewController *e = (YTMULyricsViewController *)owner;
+                if (!e.isModal) [e dismissModal];
+            }
+            sendDebugLog(@"[MUSIC] merged fullscreen: collapsed embedded panel, presenting modal");
+        } else {
+            sendDebugLog(@"[MUSIC] Native lyrics panel already visible on screen, skipping fallback");
+            return;
+        }
     }
 
     UIViewController *top = topMostViewController();
@@ -7316,7 +7354,15 @@ void openLyricsFromViewController(UIViewController *parentVC) {
         sendDebugLog(@"[WARN] openLyrics: no video ID could be resolved");
     }
 
-    if (g_activeEngagementPanelContainer) {
+    // Merged portrait (lyrics glass on): go straight to our fullscreen
+    // modal page -- the embedded engagement panel is YT's sheet over the
+    // player, so the original player stayed visible above/behind it
+    // (Build 514 screenshot). The fallback presentation below already
+    // presents FullScreen with the cover morph in exactly this mode.
+    BOOL mergedPortraitOpen = !YTMUIsInterfaceLandscape() && YTMULGFeatureEnabled(@"lyricsV2Enabled");
+    if (mergedPortraitOpen) {
+        sendDebugLog(@"[MUSIC] openLyrics: merged fullscreen mode, skipping native engagement panel");
+    } else if (g_activeEngagementPanelContainer) {
         NSArray *panelIDs = @[@"PAmusic_watch_lyrics_panel", @"music_watch_lyrics_panel", @"lyrics"];
         for (NSString *pid in panelIDs) {
             if ([g_activeEngagementPanelContainer respondsToSelector:@selector(showEngagementPanelWithIdentifier:animated:)]) {
