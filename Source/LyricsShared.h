@@ -3,6 +3,7 @@
 
 #import <UIKit/UIKit.h>
 #import <AudioToolbox/AudioToolbox.h>
+#import <MediaPlayer/MediaPlayer.h>
 #import <objc/runtime.h>
 #import "YTMUTurnstileManager.h"
 #import "Headers/YTPlayerViewController.h"
@@ -235,6 +236,9 @@
 @property (nonatomic, strong) UIButton *singStreamButton;
 @property (nonatomic, strong) UIButton *landscapeTapticButton;
 @property (nonatomic, strong) UIButton *landscapeSingButton;
+@property (nonatomic, strong) MPVolumeView *mergedVolumeView;
+@property (nonatomic, strong) UIButton *mergedQueueButton;
+@property (nonatomic, strong) UIButton *mergedLyricButton;
 @property (nonatomic, copy) NSString *providerJobID;
 @property (nonatomic, copy) NSString *providerProbeVideoID;
 @property (nonatomic, strong) NSTimer *providerPollTimer;

@@ -5,6 +5,7 @@
 #import "Headers/Localization.h"
 #import "YTMUVisualStyle.h"
 #import "YTMULiquidGlassPreferences.h"
+#import <MediaPlayer/MediaPlayer.h>
 
 // Provider candidates cache, keyed by video ID, PROCESS-lifetime, not
 // per-VC: the old per-instance property died with the lyrics window, so
@@ -2031,6 +2032,8 @@ static char s_ytmuClosedByRotationKey;
 - (void)ytmu_applyLandscapeTheme;
 - (NSString *)ytmu_formatTime:(CGFloat)seconds;
 - (void)ytmu_toolbarReload:(UIButton *)sender;
+- (void)ytmu_mergedQueueTap:(UIButton *)sender;
+- (void)ytmu_mergedLyricsTap:(UIButton *)sender;
 - (void)ytmu_headerMenu:(UIButton *)sender;
 - (void)ytmu_toggleTapticStream:(UIButton *)sender;
 - (void)ytmu_toggleSingStream:(UIButton *)sender;
@@ -2415,6 +2418,48 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
     [self.landscapeInfoPanel addSubview:self.landscapeNextButton];
     self.landscapeIsPlaying = YES;
     [self ytmu_setLandscapeTransportIcons];
+
+    // Merged portrait bottom row (Apple Music reference): system volume
+    // slider plus lyric-mode and queue buttons, all children of the info
+    // panel so the portrait pass frames them in panel-local coordinates.
+    // The volume view is the system one (same control the full player
+    // hook uses); rotation button is a no-op anchor that only appears in
+    // merged portrait so the row reads like the reference.
+    self.mergedQueueButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.mergedQueueButton.tintColor = YTMULyricInk(0.9, 0.9, self.view);
+    if (@available(iOS 13.0, *)) {
+        UIImage *qImg = [UIImage systemImageNamed:@"list.bullet"];
+        if (qImg) [self.mergedQueueButton setImage:qImg forState:UIControlStateNormal];
+    }
+    if (!self.mergedQueueButton.imageView.image) {
+        [self.mergedQueueButton setTitle:@"≡" forState:UIControlStateNormal];
+        [self.mergedQueueButton setTitleColor:YTMULyricInk(0.9, 0.9, self.view) forState:UIControlStateNormal];
+    }
+    self.mergedQueueButton.accessibilityLabel = @"Up next";
+    self.mergedQueueButton.hidden = YES;
+    [self.mergedQueueButton addTarget:self action:@selector(ytmu_mergedQueueTap:) forControlEvents:UIControlEventTouchUpInside];
+    [self.landscapeInfoPanel addSubview:self.mergedQueueButton];
+
+    self.mergedLyricButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.mergedLyricButton.tintColor = YTMULyricInk(0.9, 0.9, self.view);
+    if (@available(iOS 13.0, *)) {
+        UIImage *lImg = [UIImage systemImageNamed:@"quote.bubble"];
+        if (lImg) [self.mergedLyricButton setImage:lImg forState:UIControlStateNormal];
+    }
+    if (!self.mergedLyricButton.imageView.image) {
+        [self.mergedLyricButton setTitle:@"♪" forState:UIControlStateNormal];
+        [self.mergedLyricButton setTitleColor:YTMULyricInk(0.9, 0.9, self.view) forState:UIControlStateNormal];
+    }
+    self.mergedLyricButton.accessibilityLabel = @"Lyrics";
+    self.mergedLyricButton.hidden = YES;
+    [self.mergedLyricButton addTarget:self action:@selector(ytmu_mergedLyricsTap:) forControlEvents:UIControlEventTouchUpInside];
+    [self.landscapeInfoPanel addSubview:self.mergedLyricButton];
+
+    self.mergedVolumeView = [[MPVolumeView alloc] initWithFrame:CGRectZero];
+    self.mergedVolumeView.showsVolumeSlider = YES;
+    self.mergedVolumeView.showsRouteButton = NO;
+    self.mergedVolumeView.hidden = YES;
+    [self.landscapeInfoPanel addSubview:self.mergedVolumeView];
 
     // Exit: top-right icon button (xmark symbol, "X" text fallback)
     self.landscapeExitButton = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -3460,6 +3505,28 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
     self.landscapeSingButton.tintColor = sing ? on : off;
 }
 
+- (void)ytmu_mergedQueueTap:(UIButton *)sender {
+    // No public queue-openance selector is probed here: reuse the
+    // now-playing VC's own queue affordance when it answers, else do
+    // nothing rather than guessing a nav push that would break playback.
+    UIViewController *np = g_activeNowPlayingVC;
+    for (NSString *name in @[@"didTapQueueButton", @"showQueue", @"openQueue", @"presentQueue"]) {
+        SEL sel = NSSelectorFromString(name);
+        if (np && [np respondsToSelector:sel]) { YTMUInvokeNoArgs(np, sel); return; }
+    }
+    UIViewController *top = topMostViewController();
+    for (NSString *name in @[@"didTapQueueButton", @"showQueue", @"openQueue", @"presentQueue"]) {
+        SEL sel = NSSelectorFromString(name);
+        if (top && [top respondsToSelector:sel]) { YTMUInvokeNoArgs(top, sel); return; }
+    }
+}
+
+- (void)ytmu_mergedLyricsTap:(UIButton *)sender {
+    // Already on the lyrics page: the button toggles back to the player
+    // cover view by dismissing, mirroring the header close.
+    [self dismissModal];
+}
+
 - (void)ytmu_headerMenu:(UIButton *)sender {
     [self ytmu_openProviderMenuFromView:sender];
 }
@@ -4356,7 +4423,10 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
             // the screen. Convert: localX = viewX - infoX, localY likewise.
             CGFloat iconS = 44, playD = 52, tGap = 28;
             CGFloat transH = playD;
-            CGFloat transY = MAX(coverY + coverS + 16, H - safeBottomP - transH - 8);
+            CGFloat volH = 30;
+            CGFloat bottomRowH = 44;
+            CGFloat needBottom = transH + 26 + volH + bottomRowH + 24;
+            CGFloat transY = MAX(coverY + coverS + 44, H - safeBottomP - needBottom);
             CGFloat totalBtnW = iconS + playD + iconS + tGap * 2;
             CGFloat btnX0 = floor((W - totalBtnW) / 2.0);
             self.landscapePrevButton.frame = CGRectMake(btnX0 - infoX, transY + 4 - infoY, iconS, iconS);
@@ -4385,6 +4455,25 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
             CGFloat knobX = MIN(MAX(fillW - knobS / 2.0, 0), MAX(0., trackW - knobS));
             self.landscapeProgressKnob.frame = CGRectMake(margin - infoX + knobX, trackY - infoY + (3 - knobS) / 2.0, knobS, knobS);
 
+            // Apple Music bottom stack under transport (screenshot 1):
+            // volume slider, then lyric-mode / airplay-space / queue row.
+            CGFloat volY = transY + transH + 14;
+            self.mergedVolumeView.hidden = NO;
+            self.mergedVolumeView.frame = CGRectMake(margin - infoX, volY - infoY, trackW, volH);
+            CGFloat botY = volY + volH + 10;
+            self.mergedLyricButton.hidden = NO;
+            self.mergedQueueButton.hidden = NO;
+            self.mergedLyricButton.frame = CGRectMake(margin - infoX, botY - infoY, bottomRowH, bottomRowH);
+            self.mergedQueueButton.frame = CGRectMake(W - margin - bottomRowH - infoX, botY - infoY, bottomRowH, bottomRowH);
+            for (UIView *sv in self.mergedVolumeView.subviews) {
+                if ([sv isKindOfClass:[UISlider class]]) {
+                    UISlider *sl = (UISlider *)sv;
+                    sl.minimumTrackTintColor = YTMULyricInk(0.85, 0.75, self.view);
+                    sl.maximumTrackTintColor = YTMULyricInk(0.35, 0.35, self.view);
+                    sl.thumbTintColor = YTMULyricInk(1.0, 1.0, self.view);
+                }
+            }
+
             mergedTop = coverY + coverS + 16;
             mergedBottom = H - (timesY - 8);
             CGFloat tableH = MAX(0., H - mergedTop - mergedBottom);
@@ -4399,6 +4488,9 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
         } else {
             self.landscapeArtPanel.hidden = YES;
             self.landscapeInfoPanel.hidden = YES;
+            if (self.mergedVolumeView) self.mergedVolumeView.hidden = YES;
+            if (self.mergedQueueButton) self.mergedQueueButton.hidden = YES;
+            if (self.mergedLyricButton) self.mergedLyricButton.hidden = YES;
             // Restore tableView to full bounds
             self.tableView.frame = self.view.bounds;
         }
