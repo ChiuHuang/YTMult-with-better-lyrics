@@ -108,7 +108,10 @@ static void YTMUDebugPollCommand(void) {
         }
         if (error || status >= 400 || !data) return;
         NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-        if ([json[@"command"] isEqualToString:@"ui_dump"]) {
+        // No pending command serializes as JSON null -> NSNull, which
+        // crashes isEqualToString: (Build 532 crash on the first poll).
+        id cmd = json[@"command"];
+        if ([cmd isKindOfClass:[NSString class]] && [cmd isEqualToString:@"ui_dump"]) {
             NSLog(@"[YTMU-DEBUG] ui_dump requested from dashboard");
             YTMUDebugRequestUIDump();
         }

@@ -356,13 +356,15 @@ static UIView *YTMUFooterFindCast(UIView *root) {
         } @catch (NSException *e) { }
         // Hide the native action chip row (like/dislike/lyrics/comments/
         // save): the footer glyph row below replaces its lyrics/queue
-        // jobs, and the Apple Music page has no chip row.
+        // jobs, and the Apple Music page has no chip row. The row is the
+        // ELM container (dump: YTELMView 428x48 at y72 over an
+        // ASCollectionView of chips) -- there is no ActionRow class.
         {
             NSMutableArray *astack = [NSMutableArray arrayWithObject:self.view];
             NSInteger avisits = 0;
             while (astack.count && avisits++ < 4000) {
                 UIView *u = astack.lastObject; [astack removeLastObject];
-                if ([NSStringFromClass(u.class) containsString:@"ActionRow"]) { u.hidden = YES; continue; }
+                if ([NSStringFromClass(u.class) containsString:@"YTELMView"]) { u.hidden = YES; continue; }
                 [astack addObjectsFromArray:u.subviews];
             }
         }
@@ -381,9 +383,12 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             }
         }
         UIView *footer = objc_getAssociatedObject(host, &kFooterKey);
-        if (!portraitF || !musicMode) {
+        if (!portraitF) {
             if (footer) footer.hidden = YES;
         } else {
+            // Create on first portrait pass REGARDLESS of musicMode: the
+            // carousel has no bounds yet on the first layout, and NPVC
+            // may not lay out again for a while after that.
             if (!footer) {
                 footer = [[UIView alloc] init];
                 footer.tag = 7360;
@@ -401,7 +406,7 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             }
             CGFloat fy = hH - safeBottom - 50;
             footer.frame = CGRectMake(0, fy, hW, 44);
-            footer.hidden = NO;
+            footer.hidden = !musicMode;
             UIView *lb = [footer viewWithTag:7361]; if (lb) lb.frame = CGRectMake(20, 0, 44, 44);
             UIView *cb = [footer viewWithTag:7362]; if (cb) { cb.frame = CGRectMake(hW / 2.0 - 22, 0, 44, 44); cb.hidden = !YTMUFooterFindCast(host); }
             UIView *qb = [footer viewWithTag:7363]; if (qb) qb.frame = CGRectMake(hW - 64, 0, 44, 44);
