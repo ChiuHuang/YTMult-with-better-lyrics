@@ -411,20 +411,23 @@ static UIButton *YTMUOverlayMakeButton(UIView *parent, id target, SEL act, NSStr
     {
         CGFloat oW = CGRectGetWidth(self.view.bounds), oH = CGRectGetHeight(self.view.bounds);
         BOOL portraitF = oW <= oH;
-        BOOL videoMode = NO;
+        // Positive music-mode evidence instead of "no video surface":
+        // the VideoOverlay container exists (sized) in the MUSIC
+        // hierarchy too, so the negative check stayed true forever and
+        // the overlay never appeared (Builds 517-524 screenshots).
+        // The visible artwork carousel cell only exists on the music
+        // page; video mode replaces it with the video surface.
+        BOOL musicMode = NO;
         if (portraitF) {
             NSInteger vdepth = 0;
             NSMutableArray *cur = [NSMutableArray arrayWithObject:self.view];
-            while (!videoMode && cur.count && vdepth < 6) {
+            while (!musicMode && cur.count && vdepth < 7) {
                 NSMutableArray *next = [NSMutableArray array];
                 for (UIView *u in cur) {
                     if (u.tag == 7330) continue;
-                    // Size-gated: a VideoOverlay container exists in the
-                    // music hierarchy too (zero/small frame); only a real
-                    // video surface (Build 517 overlay never appeared
-                    // because the loose check matched the placeholder).
-                    if ([NSStringFromClass(u.class) containsString:@"VideoOverlay"] && !u.hidden && u.alpha > .05 &&
-                        CGRectGetWidth(u.bounds) >= 240 && CGRectGetHeight(u.bounds) >= 120) { videoMode = YES; break; }
+                    NSString *cn = NSStringFromClass(u.class);
+                    if ([cn containsString:@"PlayerCarouselCell"] && !u.hidden && u.alpha > .05 &&
+                        CGRectGetWidth(u.bounds) >= 200 && CGRectGetHeight(u.bounds) >= 200) { musicMode = YES; break; }
                     [next addObjectsFromArray:u.subviews];
                 }
                 cur = next; vdepth++;
@@ -434,16 +437,16 @@ static UIButton *YTMUOverlayMakeButton(UIView *parent, id target, SEL act, NSStr
         // Transition-only diagnostics (never per-pass): if the overlay
         // still does not appear on device, one log line says why.
         {
-            NSInteger wantState = !portraitF ? 2 : (videoMode ? 3 : 1);
+            NSInteger wantState = !portraitF ? 2 : (musicMode ? 1 : 3);
             NSInteger wasState = [objc_getAssociatedObject(self.view, &kOverlayStateKey) integerValue];
             if (wantState != wasState) {
                 objc_setAssociatedObject(self.view, &kOverlayStateKey, @(wantState), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 sendDebugLog(wantState == 1 ? @"[MUSIC] player overlay ON" :
                              wantState == 2 ? @"[MUSIC] player overlay OFF (not portrait)" :
-                                            @"[MUSIC] player overlay OFF (video mode)");
+                                            @"[MUSIC] player overlay OFF (no music carousel)");
             }
         }
-        if (!portraitF || videoMode) {
+        if (!portraitF || !musicMode) {
             if (ov) ov.hidden = YES;
         } else {
             if (!ov) {
