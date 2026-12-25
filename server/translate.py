@@ -431,6 +431,37 @@ def _detect_song_lang(info, sample=''):
     return ''
 
 
+def _skip_zh_llm_enabled():
+    """fetch.skip_zh_llm (server setting, default on): Chinese songs with a
+    Chinese target skip LLM/Google translation entirely -- originals plus
+    the OpenCC script pass only. See app_settings schema."""
+    try:
+        from .app_settings import flag
+        return flag('fetch.skip_zh_llm', True)
+    except Exception:
+        return True
+
+
+def _song_is_chinese_texts(texts):
+    """True when the sampled lyric text reads as a Chinese song: enough Han
+    characters, no kana/hangul anywhere in the sample (a Japanese song
+    behind any metadata still shows kana), and Han not drowned out by
+    Latin letters (an English song with a Han proper noun is not Chinese)."""
+    try:
+        joined = '\n'.join((t or '') for t in list(texts or [])[:60])[:4000]
+    except Exception:
+        return False
+    if not joined:
+        return False
+    han = len(re.findall(r'[\u3400-\u9fff\uf900-\ufaff]', joined))
+    if han < 20:
+        return False
+    if re.search(r'[\u3040-\u30ff\uff66-\uff9f\uac00-\ud7a3]', joined):
+        return False
+    latin = len(re.findall(r'[A-Za-z]', joined))
+    return han >= 0.35 * (han + latin)
+
+
 def lyrics_sample(lyrics, cap=4000, rows=60):
     """A bounded slice of the words themselves, so language detection can read
     the lyrics and not just the metadata: kana in the text is what distinguishes
@@ -501,6 +532,14 @@ def cohere_translate(texts, target_lang='zh-TW', song_lang=''):
     non_empty = [t for t in texts if t.strip()]
     if not non_empty:
         return texts
+
+    # Chinese song + Chinese target: no LLM at all (setting-gated). This
+    # runs BEFORE the cache lookup on purpose: entries the LLM wrote for
+    # such songs (often non-Taiwan wording) must not keep being served.
+    if (_is_chinese_target(target_lang) and song_lang != 'ja'
+            and _skip_zh_llm_enabled() and _song_is_chinese_texts(texts)):
+        print('  [Cohere] Chinese song + Chinese target: skipping LLM, script conversion only')
+        return _apply_zh_script(list(texts), target_lang)
 
     cache_key = translate_cache_key(texts, target_lang, song_lang)
     cached = get_translate_cached(cache_key)
@@ -1044,6 +1083,15 @@ def translate_stream(texts, target_lang='zh-TW', song_lang=''):
             yield {'i': i, 'text': t, 'done': True}
         return
 
+    # Same Chinese-song bypass as cohere_translate, before the cache:
+    # originals with script conversion only, delivered as final lines.
+    if (_is_chinese_target(target_lang) and song_lang != 'ja'
+            and _skip_zh_llm_enabled() and _song_is_chinese_texts(texts)):
+        print('  [Cohere] Stream: Chinese song + Chinese target, skipping LLM')
+        for i, t in enumerate(_apply_zh_script(list(texts), target_lang)):
+            yield {'i': i, 'text': t, 'done': True}
+        return
+
     cache_key = translate_cache_key(texts, target_lang, song_lang)
     cached = get_translate_cached(cache_key)
     if cached is not None:
@@ -1254,6 +1302,13 @@ def google_translate_fast(texts, target_lang='zh-TW'):
     """Fast Google translate - no API key needed, for immediate results."""
     if not texts:
         return []
+
+    # Same bypass as the LLM paths: a Chinese song asked to become
+    # Traditional Chinese needs script conversion, not machine translation
+    # (which rewrites Taiwan wording wrongly). No cache read either.
+    if (_is_chinese_target(target_lang) and _skip_zh_llm_enabled()
+            and _song_is_chinese_texts(texts)):
+        return _apply_zh_script(list(texts), target_lang)
 
     cache_key = f"gtx:{target_lang}:{hashlib.md5('|'.join(texts).encode()).hexdigest()}"
     cached = get_translate_cached(cache_key)

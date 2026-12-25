@@ -139,6 +139,21 @@ _SCHEMA = [
                  'lower it when you would rather spend the quota sooner. 0 '
                  'means no wait at all (the retry is still a real second call).'),
     },
+    {
+        'key': 'fetch.skip_zh_llm',
+        'type': 'bool',
+        'default': True,
+        'group': 'fetch',
+        'scope': 'server',
+        'label': 'Skip LLM translation for Chinese songs',
+        'desc': ('When the target language is Chinese and the song itself is '
+                 'Chinese (Han-majority lyrics), do not send the lines to '
+                 'Cohere/Google at all: serve the originals with only the '
+                 'OpenCC script conversion (simplified<->traditional). '
+                 'LLM rewording of Chinese lyrics costs quota and often '
+                 'lands on non-Taiwan wording. Japanese songs (kana) are '
+                 'never affected.'),
+    },
     # ---- group: bulk (defaults for a NEW bulk job) ----
     # These are DEFAULTS, not a cap: the bulk panel can still change every one
     # of them while a job runs, and whatever it was last set to is what the next
