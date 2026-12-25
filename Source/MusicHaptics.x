@@ -921,20 +921,24 @@ static dispatch_queue_t YTMUTapticConvertQueue(void) {
 - (void)tapticStartAtOffset:(double)offset {
     [self startEngineIfNeeded];
     if (!self.engine || !self.tapticResourceRegistered || self.tapticDuration <= 0) return;
-    [self.tapticPlayer stopAtTime:CHHapticTimeImmediate error:nil];
+    @try { [self.tapticPlayer stopAtTime:CHHapticTimeImmediate error:nil]; } @catch (NSException *e) { self.isEngineRunning = NO; }
     self.tapticPlayer = nil;
     CHHapticPattern *pattern = [self tapticPattern];
     if (!pattern) return;
     NSError *perr = nil;
-    id<CHHapticAdvancedPatternPlayer> player = [self.engine createAdvancedPlayerWithPattern:pattern error:&perr];
+    id<CHHapticAdvancedPatternPlayer> player = nil;
+    @try { player = [self.engine createAdvancedPlayerWithPattern:pattern error:&perr]; }
+    @catch (NSException *e) { self.isEngineRunning = NO; }
     if (!player || perr) {
         NSLog(@"[YTMU-Taptic] player creation failed: %@", perr);
         return;
     }
     player.completionHandler = ^(__unused NSError *err) {};
     self.tapticPlayer = player;
-    [player startAtTime:CHHapticTimeImmediate error:nil];
-    if (offset > 0.1) [player seekToOffset:offset error:nil];
+    @try {
+        [player startAtTime:CHHapticTimeImmediate error:nil];
+        if (offset > 0.1) [player seekToOffset:offset error:nil];
+    } @catch (NSException *e) { self.isEngineRunning = NO; }
     self.tapticPaused = NO;
     [self tapticMarkAlignedAtOffset:offset];
 }
@@ -984,7 +988,7 @@ static dispatch_queue_t YTMUTapticConvertQueue(void) {
 
 - (void)tapticTeardown {
     if (self.tapticPlayer) {
-        [self.tapticPlayer stopAtTime:CHHapticTimeImmediate error:nil];
+        @try { [self.tapticPlayer stopAtTime:CHHapticTimeImmediate error:nil]; } @catch (NSException *e) { self.isEngineRunning = NO; }
         self.tapticPlayer = nil;
     }
     if (self.tapticResourceRegistered && self.engine) {
@@ -1043,7 +1047,8 @@ static dispatch_queue_t YTMUTapticConvertQueue(void) {
         self.lastTapticPlaybackTime = g_currentPlaybackTime;
         if (self.tapticLiveMode && !self.tapticPlayer) self.tapticPaused = YES;
         if (self.tapticPlayer && !self.tapticPaused) {
-            [self.tapticPlayer pauseAtTime:CHHapticTimeImmediate error:nil];
+            @try { [self.tapticPlayer pauseAtTime:CHHapticTimeImmediate error:nil]; }
+            @catch (NSException *e) { self.isEngineRunning = NO; [self tapticTeardown]; return; }
             self.tapticPaused = YES;
             NSLog(@"[YTMU-Taptic] paused");
         }
@@ -1099,7 +1104,8 @@ static dispatch_queue_t YTMUTapticConvertQueue(void) {
         self.lastTapticPlaybackTime = pt;
     }
     if (self.tapticFrozenChecks > 80) { // ~2 s of a frozen clock at 40 Hz
-        [self.tapticPlayer pauseAtTime:CHHapticTimeImmediate error:nil];
+        @try { [self.tapticPlayer pauseAtTime:CHHapticTimeImmediate error:nil]; }
+        @catch (NSException *e) { self.isEngineRunning = NO; [self tapticTeardown]; return; }
         self.tapticPaused = YES;
         self.tapticFrozenChecks = 0;
         NSLog(@"[YTMU-Taptic] playback clock froze, paused motor copy");
@@ -1163,14 +1169,14 @@ static dispatch_queue_t YTMUTapticConvertQueue(void) {
         // Not converted yet: park here and let the 40 Hz tick pick it up.
         self.tapticLiveWaitingChunk = idx;
         if (self.tapticLiveWaitSince == 0.0) self.tapticLiveWaitSince = [NSDate timeIntervalSinceReferenceDate];
-        [self.tapticPlayer stopAtTime:CHHapticTimeImmediate error:nil];
+        @try { [self.tapticPlayer stopAtTime:CHHapticTimeImmediate error:nil]; } @catch (NSException *e) { self.isEngineRunning = NO; }
         self.tapticPlayer = nil;
         [self tapticLiveEnsureConverting:idx];
         return;
     }
     self.tapticLiveWaitingChunk = NSNotFound;
     self.tapticLiveWaitSince = 0.0;
-    [self.tapticPlayer stopAtTime:CHHapticTimeImmediate error:nil];
+    @try { [self.tapticPlayer stopAtTime:CHHapticTimeImmediate error:nil]; } @catch (NSException *e) { self.isEngineRunning = NO; }
     self.tapticPlayer = nil;
     if (self.tapticLiveResourceChunk != idx) {
         NSURL *url = [NSURL fileURLWithPath:path];
@@ -1218,7 +1224,9 @@ static dispatch_queue_t YTMUTapticConvertQueue(void) {
     CHHapticPattern *pattern = self.chunkPattern;
     if (!pattern) return;
     NSError *perr = nil;
-    id<CHHapticAdvancedPatternPlayer> player = [self.engine createAdvancedPlayerWithPattern:pattern error:&perr];
+    id<CHHapticAdvancedPatternPlayer> player = nil;
+    @try { player = [self.engine createAdvancedPlayerWithPattern:pattern error:&perr]; }
+    @catch (NSException *e) { self.isEngineRunning = NO; }
     if (!player || perr) {
         YTMUAudioNote(@"taptic", [NSString stringWithFormat:@"Chunk %ld player failed code=%ld", (long)idx, (long)perr.code]);
         [self tapticTeardown];
@@ -1232,7 +1240,12 @@ static dispatch_queue_t YTMUTapticConvertQueue(void) {
         });
     };
     self.tapticPlayer = player;
-    if (![player startAtTime:CHHapticTimeImmediate error:&perr] || (intra > 0.05 && ![player seekToOffset:intra error:&perr])) {
+    BOOL chunkStarted = NO;
+    @try {
+        chunkStarted = [player startAtTime:CHHapticTimeImmediate error:&perr]
+            && (intra <= 0.05 || [player seekToOffset:intra error:&perr]);
+    } @catch (NSException *e) { self.isEngineRunning = NO; chunkStarted = NO; }
+    if (!chunkStarted) {
         YTMUAudioNote(@"taptic", [NSString stringWithFormat:@"Start/seek failed chunk=%ld offset=%.2f code=%ld", (long)idx, intra, (long)perr.code]);
         [self tapticTeardown]; return;
     }

@@ -4493,6 +4493,12 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
             if (self.singStreamButton) self.singStreamButton.hidden = YES;
             UIView *hdrStatus = [self.tableView.tableHeaderView viewWithTag:8888];
             if (hdrStatus) hdrStatus.hidden = YES;
+            // Brute force as well (538 screenshot still showed a stray X
+            // in the header band): nothing interactive or textual in the
+            // table header belongs on the merged page.
+            for (UIView *sub in self.tableView.tableHeaderView.subviews) {
+                if ([sub isKindOfClass:[UIControl class]] || [sub isKindOfClass:[UILabel class]]) sub.hidden = YES;
+            }
             UIView *grabber = YTMUGrabberView(self.view);
             if (grabber) grabber.hidden = YES;
             if (safeBottomP == 0 && self.view.window) {
@@ -7360,16 +7366,21 @@ static void __attribute__((unused)) YTMUAttemptFallbackPresent(NSString *resolve
             // Timings from the reference implementation (Vitrine
             // PlayerLyrics.x): lyrics fade in over 0.3s after a 0.12s
             // delay, cover flight is a plain ease (no spring pop).
-            [UIView animateWithDuration:.45 delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+            [UIView animateWithDuration:.55 delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                              animations:^{
                 snap.frame = thumbRect;
                 snap.layer.cornerRadius = 10;
             } completion:^(__unused BOOL finished) { [snap removeFromSuperview]; }];
-            [UIView animateWithDuration:.3 delay:.12 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
+            [UIView animateWithDuration:.35 delay:.2 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
                              animations:^{
                 lyricsVC.view.alpha = 1;
-                if (lyricsVC.tableView) lyricsVC.tableView.alpha = 1;
             } completion:nil];
+            if (lyricsVC.tableView) {
+                [UIView animateWithDuration:.35 delay:.32 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
+                                 animations:^{
+                    lyricsVC.tableView.alpha = 1;
+                } completion:nil];
+            }
         } else {
             lyricsVC.view.transform = CGAffineTransformMakeScale(.94, .94);
             [UIView animateWithDuration:.45 delay:0 usingSpringWithDamping:.86 initialSpringVelocity:.25
