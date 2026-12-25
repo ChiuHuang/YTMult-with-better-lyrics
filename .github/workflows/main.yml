@@ -80,6 +80,9 @@ jobs:
       # Kegs only, NOT the whole prefix: caching all of /usr/local
       # (Build 520) spends forever in the post-job save. make + ldid
       # kegs plus their opt/bin links are a few MB and all Theos needs.
+      # libplist MUST be in the set: ldid links
+      # /usr/local/opt/libplist/lib/libplist-2.0.dylib and aborts at
+      # the signing step without it (Build 522).
       - name: Cache Homebrew packages
         id: brew
         uses: actions/cache@v5.0.3
@@ -87,11 +90,13 @@ jobs:
           path: |
             ${{ steps.brewprefix.outputs.prefix }}/Cellar/make
             ${{ steps.brewprefix.outputs.prefix }}/Cellar/ldid
+            ${{ steps.brewprefix.outputs.prefix }}/Cellar/libplist
             ${{ steps.brewprefix.outputs.prefix }}/opt/make
             ${{ steps.brewprefix.outputs.prefix }}/opt/ldid
+            ${{ steps.brewprefix.outputs.prefix }}/opt/libplist
             ${{ steps.brewprefix.outputs.prefix }}/bin/ldid
             ${{ steps.brewprefix.outputs.prefix }}/bin/gmake
-          key: brew-make-ldid-3-${{ runner.arch }}
+          key: brew-make-ldid-4-${{ runner.arch }}
 
       - name: Install Dependencies
         if: steps.brew.outputs.cache-hit != 'true'
