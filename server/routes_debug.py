@@ -402,8 +402,11 @@ def admin_debug_file_download(device_id):
     if not path:
         return jsonify({'ok': False, 'error': 'no such capture file'}), 404
     from flask import send_file
-    return send_file(path, as_attachment=True,
-                     download_name=f'ytmu-capture-{device_id}.ndjson')
+    from .file_access import track_response
+    return track_response(
+        send_file(path, as_attachment=True,
+                  download_name=f'ytmu-capture-{device_id}.ndjson'),
+        f'debug/{device_id}.ndjson', path)
 
 
 @app.route('/api/admin/debug/recent', methods=['GET'])

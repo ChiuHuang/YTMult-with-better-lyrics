@@ -675,9 +675,41 @@
           </div>
           <div class="panel-body">
             <div class="list-head lh-file">
-              <span>Name</span><span>Size</span><span>Modified</span><span></span>
+              <span>Name</span><span>Size</span><span>Downloads</span><span>Bandwidth</span><span>Modified</span><span></span>
             </div>
             <div id="file-list" class="list-grid"></div>
+          </div>
+        </mdui-card>
+
+        <mdui-card variant="elevated" class="panel" style="margin-top:16px;">
+          <div class="panel-head">
+            <span class="section-title">Bandwidth by file</span>
+            <span class="pill" id="fa-total">no transfers yet</span>
+            <span class="spacer"></span>
+            <mdui-button id="fa-refresh" variant="text" icon="refresh">Refresh</mdui-button>
+            <mdui-button id="fa-clear" variant="text" icon="delete_sweep">Clear</mdui-button>
+          </div>
+          <div class="panel-body">
+            <div style="font-size:12.5px; color:rgb(var(--mdui-color-on-surface-variant)); margin-bottom:10px;">
+              Bytes actually sent per file (Range requests and aborts count only what left the server; 304 counts 0). Covers static assets, log/capture downloads and Sing stems.
+            </div>
+            <div class="list-head lh-fa">
+              <span>File</span><span>Requests</span><span>Bandwidth</span><span>Last access</span><span>Last IP</span>
+            </div>
+            <div id="fa-list" class="list-grid"></div>
+          </div>
+        </mdui-card>
+
+        <mdui-card variant="elevated" class="panel" style="margin-top:16px;">
+          <div class="panel-head">
+            <span class="section-title">Recent file accesses</span>
+            <span class="pill pill-mute" id="fa-recent-count">0</span>
+          </div>
+          <div class="panel-body">
+            <div class="list-head lh-fa-recent">
+              <span>Time</span><span>File</span><span>Bytes</span><span>Status</span><span>IP</span>
+            </div>
+            <div id="fa-recent" class="list-grid"></div>
           </div>
         </mdui-card>
       </section>

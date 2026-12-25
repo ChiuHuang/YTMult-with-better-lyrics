@@ -40,6 +40,14 @@
   };
   const esc = s => { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; };
   const fmt = n => n == null ? '--' : String(n);
+  const fmtBytes = n => {
+    let v = Number(n) || 0;
+    for (const u of ['B','KB','MB','GB','TB']) {
+      if (v < 1024 || u === 'TB') return u === 'B' ? `${v}B` : `${v.toFixed(1)}${u}`;
+      v /= 1024;
+    }
+    return `${v}B`;
+  };
   const shortSha = s => s ? s.slice(0, 8) : '--';
   const ago = iso => {
     if (!iso) return '--';
@@ -1176,6 +1184,8 @@
         const row = el('div', {class:'list-row file', style:'font-size:13px;'},
           el('span', {class:'truncate'}, f.name),
           el('span', {class:'mono'}, f.size_human),
+          el('span', {class:'mono'}, fmt(f.downloads || 0)),
+          el('span', {class:'mono'}, f.bytes_sent_human || fmtBytes(f.bytes_sent || 0)),
           el('span', {}, f.modified ? new Date(f.modified).toLocaleString() : ''),
         );
         const dl = el('mdui-button-icon', {icon:'download', variant:'tonal', style:'justify-self:end;'});
@@ -1185,6 +1195,47 @@
       });
       const cc = $('#cache-counts'); if (cc && data.cache) cc.textContent = `Lyrics: ${data.cache.lyrics_count||0} | Translate: ${data.cache.translate_count||0}`;
     } catch {}
+  };
+
+  /* ---- file access log + bandwidth ---- */
+  const loadFileAccess = async () => {
+    try {
+      const d = await json('/api/admin/file-access?limit=100');
+      const total = $('#fa-total');
+      if (total) total.textContent = d.total_requests
+        ? `${fmt(d.total_requests)} request(s) | ${d.total_bytes_human || fmtBytes(d.total_bytes || 0)} sent`
+        : 'no transfers yet';
+      const list = $('#fa-list'); if (!list) return;
+      list.innerHTML = '';
+      const files = d.files || [];
+      if (!files.length) list.appendChild(el('div', {class:'list-row'}, 'No file accesses yet'));
+      files.forEach(f => {
+        list.appendChild(el('div', {class:'list-row fa', style:'font-size:13px;'},
+          el('span', {class:'truncate mono', title: f.path || f.label}, f.label),
+          el('span', {class:'mono'}, fmt(f.requests || 0)),
+          el('span', {class:'mono'}, f.bytes_human || fmtBytes(f.bytes || 0)),
+          el('span', {}, f.last_ts ? new Date(f.last_ts).toLocaleString() : ''),
+          el('span', {class:'mono truncate'}, f.last_ip || ''),
+        ));
+      });
+      const recent = $('#fa-recent'); if (!recent) return;
+      recent.innerHTML = '';
+      const rows = d.recent || [];
+      const cnt = $('#fa-recent-count'); if (cnt) cnt.textContent = `${rows.length}`;
+      if (!rows.length) recent.appendChild(el('div', {class:'list-row'}, 'No file accesses yet'));
+      rows.forEach(r => {
+        recent.appendChild(el('div', {class:'list-row fa-recent', style:'font-size:13px;'},
+          el('span', {class:'mono'}, r.ts ? new Date(r.ts).toLocaleString() : ''),
+          el('span', {class:'truncate mono', title: r.path || r.label}, r.label),
+          el('span', {class:'mono'}, fmtBytes(r.bytes || 0)),
+          el('span', {class:'mono'}, fmt(r.status)),
+          el('span', {class:'mono truncate'}, r.ip || ''),
+        ));
+      });
+    } catch {}
+  };
+  const clearFileAccess = async () => {
+    await mdui.confirm({headline:'Clear file access log', description:'Drop every per-file request/bandwidth counter and the recent-access list? Served files are not affected.', cancelText:'Cancel', confirmText:'Clear', onConfirm: async ()=>{ await API('/api/admin/file-access/clear',{method:'POST'}); loadFileAccess(); loadFiles(); mdui.snackbar({message:'File access log cleared'}); }});
   };
 
   /* ---- crashes ---- */
@@ -3445,7 +3496,7 @@
     else if (p==='nodes') loadNodes();
     else if (p==='jwt') loadJwt();
     else if (p==='update') { loadUpdate(); loadChannels(); }
-    else if (p==='files') loadFiles();
+    else if (p==='files') { loadFiles(); loadFileAccess(); }
     else if (p==='crashes') loadCrashes();
     // Settings and App render from the SAME payload (the schema describes every
     // key); they differ only in which groups they draw, so opening either page
@@ -3634,7 +3685,11 @@
     if (updateCloseBtn) updateCloseBtn.addEventListener('click', ()=>{ try{$('#updateDialog').open=false;}catch{} });
 
     const fileRefreshBtn = $('#files-refresh');
-    if (fileRefreshBtn) fileRefreshBtn.addEventListener('click', loadFiles);
+    if (fileRefreshBtn) fileRefreshBtn.addEventListener('click', () => { loadFiles(); loadFileAccess(); });
+    const faRefreshBtn = $('#fa-refresh');
+    if (faRefreshBtn) faRefreshBtn.addEventListener('click', loadFileAccess);
+    const faClearBtn = $('#fa-clear');
+    if (faClearBtn) faClearBtn.addEventListener('click', clearFileAccess);
     const crashClearBtn = $('#crash-clear');
     if (crashClearBtn) crashClearBtn.addEventListener('click', clearCrashes);
     const crashDownloadBtn = $('#crash-download');

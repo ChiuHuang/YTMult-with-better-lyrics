@@ -218,7 +218,8 @@ def api_sing_stream(vid, stem_name):
                          mimetype='application/json' if stem == 'haptics'
                          else 'audio/mp4')
     response.headers['Cache-Control'] = 'private, max-age=3600'
-    return response
+    from .file_access import track_response
+    return track_response(response, f'sing/{vid}/{stem_name}', path)
 
 
 sing_jobs.start_worker()

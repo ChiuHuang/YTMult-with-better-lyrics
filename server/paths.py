@@ -52,6 +52,8 @@ PING_SALT_FILE = os.path.join(DATA_DIR, 'ping_salt')
 # pointer moves only through an explicit promote. Served by /api/app/altstore
 # and /api/update, so a restart must not lose it.
 BUILDS_FILE = os.path.join(DATA_DIR, 'release_builds.json')
+FILE_ACCESS_STATS_FILE = os.path.join(DATA_DIR, 'file_access_stats.json')
+FILE_ACCESS_LOG_FILE = os.path.join(DATA_DIR, 'file_access.log.jsonl')
 PROVIDER_FILE = os.path.join(DATA_DIR, 'provider.json')
 UNLYRICED_FILE = os.path.join(DATA_DIR, 'library_unlyriced.jsonl')
 

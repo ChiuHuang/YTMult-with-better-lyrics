@@ -773,7 +773,10 @@ def admin_logs_download():
         lines.append(f"[{c.get('ts')}] {c.get('type')}: {c.get('msg')}")
         lines.append(c.get('trace','')[:2000])
     content = "\n".join(lines)
-    return Response(content, mimetype="text/plain", headers={"Content-Disposition": f"attachment; filename=server_logs_{SERVER_INSTANCE_ID[:8]}.txt"})
+    from .file_access import track_response
+    return track_response(
+        Response(content, mimetype="text/plain", headers={"Content-Disposition": f"attachment; filename=server_logs_{SERVER_INSTANCE_ID[:8]}.txt"}),
+        'server_logs.txt', 'logs/download')
 
 @app.route('/api/admin/crash_logs', methods=['GET'])
 @login_required
@@ -808,6 +811,19 @@ def admin_files():
                     'is_log': fname.endswith('.log') or fname.startswith('UI_DUMP') or fname.endswith('.txt'),
                 })
             except: pass
+    # Per-file bandwidth: join the access aggregates by basename so the
+    # Files page shows downloads/bandwidth next to each log file.
+    try:
+        from .file_access import by_label, human_bytes as _hb
+        _by_label = by_label()
+        for entry in result:
+            agg = _by_label.get(entry['name'])
+            entry['downloads'] = agg['requests'] if agg else 0
+            entry['bytes_sent'] = agg['bytes'] if agg else 0
+            entry['bytes_sent_human'] = _hb(entry['bytes_sent'])
+            entry['last_access'] = agg['last_ts'] if agg else None
+    except Exception:
+        pass
     # also include cache dir stats
     cache_info = {}
     try:
@@ -829,7 +845,27 @@ def admin_files_download():
     if not os.path.isfile(fpath):
         return jsonify({'error': 'File not found', 'path': fpath}), 404
     from flask import send_file
-    return send_file(fpath, as_attachment=True)
+    from .file_access import track_response
+    return track_response(send_file(fpath, as_attachment=True), fname, fpath)
+
+@app.route('/api/admin/file-access', methods=['GET'])
+@login_required
+def admin_file_access():
+    """Per-file access log + bandwidth: aggregates by file (bytes desc)
+    plus the most recent accesses. ?limit= caps the recent list."""
+    from .file_access import snapshot as _fa_snapshot
+    try:
+        limit = int(request.args.get('limit', 100))
+    except (TypeError, ValueError):
+        limit = 100
+    return jsonify(_fa_snapshot(limit=limit))
+
+@app.route('/api/admin/file-access/clear', methods=['POST'])
+@login_required
+def admin_file_access_clear():
+    from .file_access import clear as _fa_clear, snapshot as _fa_snapshot
+    _fa_clear()
+    return jsonify({'ok': True, **_fa_snapshot()})
 
 @app.route('/api/admin/self_update/check', methods=['GET'])
 @login_required
