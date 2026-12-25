@@ -250,6 +250,9 @@ reader needs.
 - Commit + push when a fix/feature is done (CI builds the tweak).
 
 ## Environment traps (Windows host, PowerShell 5.1)
+- NEVER run `gh run watch`: it reprints the whole job table every 3s and
+  burns ~14k context per run. Use `py -3 tmp/watch_run.py <run-id>` instead
+  (two lines of output: start + final; exit code mirrors success).
 - GitHub work: use `gh` CLI (authenticated as ChiuHuang) — prefer
   `gh api repos/OWNER/REPO/commits/SHA` for commits/compare info. Avoid bare
   `github.com/.../compare/...` webfetches, and NEVER render them with the

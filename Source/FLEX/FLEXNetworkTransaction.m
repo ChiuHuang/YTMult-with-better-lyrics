@@ -186,7 +186,7 @@
         } else if ([self.request.HTTPBodyStream conformsToProtocol:@protocol(NSCopying)]) {
             NSInputStream *bodyStream = [self.request.HTTPBodyStream copy];
             const NSUInteger bufferSize = 1024;
-            uint8_t buffer[bufferSize];
+            uint8_t buffer[1024];
             NSMutableData *data = [NSMutableData new];
             [bodyStream open];
             NSInteger readBytes = 0;
