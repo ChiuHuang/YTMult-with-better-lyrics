@@ -1974,6 +1974,16 @@ static char s_ytmuArtRequestKey;
 static char s_ytmuBlurStyleKey;
 static char s_ytmuBlurHaveKey;
 static char s_ytmuClosedByRotationKey;
+static char s_ytmuHostedKey;
+
+// Same-page hosting (WatchView): this instance lives as a child of the
+// watch view controller instead of being presented, so the lyrics open
+// as an in-place transform of the player page (the reference motion),
+// not a page swap. Weak: the host hierarchy owns it while visible.
+static __weak YTMULyricsViewController *g_hostedLyricsVC = nil;
+static BOOL YTMUIsHostedLyricsVC(YTMULyricsViewController *vc) {
+    return vc && [objc_getAssociatedObject(vc, &s_ytmuHostedKey) boolValue];
+}
 
 // Private selectors used across the controller
 @interface YTMULyricsViewController (LandscapePrivate)
@@ -2677,6 +2687,22 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
 }
 
 - (void)dismissModal {
+    if (YTMUIsHostedLyricsVC(self)) {
+        // Same-page hosting: fade out (reference lyrics-out 0.16s) and
+        // detach. Checked FIRST: a child VC inherits its parent's
+        // presentingViewController, which would misroute to the modal
+        // branch below.
+        if (g_hostedLyricsVC == self) g_hostedLyricsVC = nil;
+        __weak typeof(self) weakSelf = self;
+        [UIView animateWithDuration:.16 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            weakSelf.view.alpha = 0;
+        } completion:^(__unused BOOL f){
+            [weakSelf.view removeFromSuperview];
+            [weakSelf removeFromParentViewController];
+        }];
+        return;
+    }
     if (self.presentingViewController || self.navigationController.presentingViewController) {
         [self dismissViewControllerAnimated:YES completion:nil];
         // Whatever this sheet was covering is about to become visible. If it is
@@ -4499,6 +4525,11 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
             for (UIView *sub in self.tableView.tableHeaderView.subviews) {
                 if ([sub isKindOfClass:[UIControl class]] || [sub isKindOfClass:[UILabel class]]) sub.hidden = YES;
             }
+            // And the band itself: the 22:14 dump shows the tag-8889 X
+            // still visible while every sibling hid, so per-view hides
+            // are not sufficient on this instance -- take the whole
+            // header view down in merged layout.
+            if (self.tableView.tableHeaderView) self.tableView.tableHeaderView.hidden = YES;
             UIView *grabber = YTMUGrabberView(self.view);
             if (grabber) grabber.hidden = YES;
             if (safeBottomP == 0 && self.view.window) {
@@ -4580,6 +4611,7 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
             if (self.singStreamButton) self.singStreamButton.hidden = NO;
             UIView *hdrStatus2 = [self.tableView.tableHeaderView viewWithTag:8888];
             if (hdrStatus2) hdrStatus2.hidden = NO;
+            if (self.tableView.tableHeaderView) self.tableView.tableHeaderView.hidden = NO;
             // Restore tableView to full bounds
             self.tableView.frame = self.view.bounds;
         }
@@ -4730,7 +4762,7 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
     // bottom-anchored .94 spring on appear, mirroring the full player's
     // whole-page morph. Reduced motion keeps the stock appearance; the
     // modal paths own their own presentation animations and skip this.
-    if (!UIAccessibilityIsReduceMotionEnabled() && !(self.isModal)) {
+    if (!UIAccessibilityIsReduceMotionEnabled() && !(self.isModal) && !YTMUIsHostedLyricsVC(self)) {
         // Compensate position with the anchorPoint change: without it the
         // whole panel shifts by half its height for the rest of the
         // session (Build 510's offset bug).
@@ -7393,6 +7425,99 @@ static void __attribute__((unused)) YTMUAttemptFallbackPresent(NSString *resolve
     }];
 }
 
+// Same-page lyrics (reference motion): host the lyrics VC inside the
+// watch view instead of presenting it -- the player's own hierarchy
+// stays in place, the cover snapshot shrinks into the thumbnail beside
+// the title, and the lyrics fade in over the player page. Falls back to
+// the fullscreen modal presentation when the watch host cannot be
+// resolved (no parent chain from the caller).
+static void YTMUHostLyricsInPlayer(UIViewController *fromVC) {
+    UIViewController *watchVC = nil;
+    UIView *host = nil;
+    @try {
+        id parent = fromVC ? [fromVC valueForKey:@"parentViewController"] : nil;
+        if (parent && [parent respondsToSelector:@selector(view)]) {
+            watchVC = (UIViewController *)parent;
+            host = [parent valueForKey:@"view"];
+        }
+    } @catch (NSException *e) { watchVC = nil; host = nil; }
+    NSString *vid = YTMUResolveVideoIDForOpen(nil);
+    if (!watchVC || !host || !host.window) {
+        sendDebugLog(@"[WARN] same-page lyrics: no watch host, falling back to modal present");
+        YTMUAttemptFallbackPresent(vid, 0, YTMUCurrentOrientationGeneration());
+        return;
+    }
+    YTMULyricsViewController *lyricsVC = [[YTMULyricsViewController alloc] init];
+    lyricsVC.isModal = NO;
+    objc_setAssociatedObject(lyricsVC, &s_ytmuHostedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    g_hostedLyricsVC = lyricsVC;
+    [watchVC addChildViewController:lyricsVC];
+    lyricsVC.view.frame = host.bounds;
+    lyricsVC.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    lyricsVC.view.alpha = 0;
+    [host addSubview:lyricsVC.view];
+    [host bringSubviewToFront:lyricsVC.view];
+    [lyricsVC didMoveToParentViewController:watchVC];
+    if (vid.length) [lyricsVC fetchLyricsForVideo:vid];
+    sendDebugLog(@"[MUSIC] same-page lyrics hosted in watch view");
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        lyricsVC.view.alpha = 1;
+        return;
+    }
+    // Cover flight: native cover rect -> merged thumbnail rect.
+    UIImage *coverImage = YTMULGCurrentArtwork();
+    CGRect coverFrame = CGRectZero;
+    UIView *artworkView = nil;
+    {
+        NSMutableArray *stack = [NSMutableArray arrayWithObject:host];
+        NSInteger visits = 0;
+        while (stack.count && visits++ < 6000) {
+            UIView *u = stack.lastObject; [stack removeLastObject];
+            if (u.tag == 7317 || u.tag == 7319) continue;
+            if ([u isKindOfClass:UIImageView.class] && ((UIImageView *)u).image && CGRectGetWidth(u.bounds) >= 240) {
+                artworkView = u;
+                if (!coverImage) coverImage = ((UIImageView *)u).image;
+                break;
+            }
+            [stack addObjectsFromArray:u.subviews];
+        }
+        if (artworkView) coverFrame = [artworkView convertRect:artworkView.bounds toView:host];
+    }
+    CGFloat safeTop = 0;
+    if (@available(iOS 11.0, *)) safeTop = host.safeAreaInsets.top;
+    CGRect thumbRect = CGRectMake(16, safeTop + 10, 72, 72);
+    if (lyricsVC.tableView) lyricsVC.tableView.alpha = 0;
+    if (coverImage && !CGRectIsEmpty(coverFrame)) {
+        UIImageView *snap = [[UIImageView alloc] initWithImage:coverImage];
+        snap.contentMode = UIViewContentModeScaleAspectFill;
+        snap.clipsToBounds = YES;
+        snap.userInteractionEnabled = NO;
+        snap.tag = 8901;
+        snap.layer.cornerRadius = 12;
+        snap.layer.cornerCurve = kCACornerCurveContinuous;
+        snap.frame = coverFrame;
+        [host addSubview:snap];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [snap removeFromSuperview];
+        });
+        [UIView animateWithDuration:.55 delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            snap.frame = thumbRect;
+            snap.layer.cornerRadius = 10;
+        } completion:^(__unused BOOL f) { [snap removeFromSuperview]; }];
+    }
+    [UIView animateWithDuration:.35 delay:.2 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        lyricsVC.view.alpha = 1;
+    } completion:nil];
+    if (lyricsVC.tableView) {
+        [UIView animateWithDuration:.35 delay:.32 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            lyricsVC.tableView.alpha = 1;
+        } completion:nil];
+    }
+}
+
 void openLyricsFromViewController(UIViewController *parentVC) {
     sendDebugLog(@"[MUSIC] openLyricsFromViewController called");
     // Toggle: pressing lyrics while lyrics are already up closes them
@@ -7400,6 +7525,11 @@ void openLyricsFromViewController(UIViewController *parentVC) {
     // collapsed the embedded panel and re-presented mid-collapse --
     // the corrupted half-sheet in the Build 517 screenshot (p4).
     {
+        if (g_hostedLyricsVC && g_hostedLyricsVC.view.window) {
+            [g_hostedLyricsVC dismissModal];
+            sendDebugLog(@"[MUSIC] openLyrics: same-page lyrics already up, toggled closed");
+            return;
+        }
         UIViewController *topNow = topMostViewController();
         YTMULyricsViewController *up = nil;
         if (topNow && [topNow isKindOfClass:[YTMULyricsViewController class]]) {
@@ -7435,7 +7565,11 @@ void openLyricsFromViewController(UIViewController *parentVC) {
     // presents FullScreen with the cover morph in exactly this mode.
     BOOL mergedPortraitOpen = !YTMUIsInterfaceLandscape() && YTMULGFeatureEnabled(@"lyricsV2Enabled");
     if (mergedPortraitOpen) {
-        sendDebugLog(@"[MUSIC] openLyrics: merged fullscreen mode, skipping native engagement panel");
+        // Same page: host inside the watch view (no presentation), so
+        // the transition is the reference in-place transform.
+        sendDebugLog(@"[MUSIC] openLyrics: merged same-page hosting, skipping native panel + modal");
+        YTMUHostLyricsInPlayer(parentVC);
+        return;
     } else if (g_activeEngagementPanelContainer) {
         NSArray *panelIDs = @[@"PAmusic_watch_lyrics_panel", @"music_watch_lyrics_panel", @"lyrics"];
         for (NSString *pid in panelIDs) {
