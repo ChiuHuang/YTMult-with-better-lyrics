@@ -669,15 +669,17 @@ static UIButton *YTMUOverlayMakeButton(UIView *parent, id target, SEL act, NSStr
         if (np) objc_setAssociatedObject(ov, &kNativePlayKey, np, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     UIButton *playB = (UIButton *)[ov viewWithTag:7342];
-    if (np && playB && @available(iOS 13.0, *)) {
-        BOOL playing = YTMUOverlayLabelHas(np, @"pause") || YTMUOverlayLabelHas(np, @"暫停") || YTMUOverlayLabelHas(np, @"暂停");
-        NSString *sym = playing ? @"pause.fill" : @"play.fill";
-        NSString *storedSym = objc_getAssociatedObject(playB, &kGlyphKey);
-        if (![storedSym isEqualToString:sym]) {
-            objc_setAssociatedObject(playB, &kGlyphKey, sym, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithFont:[UIFont systemFontOfSize:26 weight:UIFontWeightSemibold]];
-            UIImage *img = [[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-            if (img) [playB setImage:img forState:UIControlStateNormal];
+    if (np && playB) {
+        if (@available(iOS 13.0, *)) {
+            BOOL playing = YTMUOverlayLabelHas(np, @"pause") || YTMUOverlayLabelHas(np, @"暫停") || YTMUOverlayLabelHas(np, @"暂停");
+            NSString *sym = playing ? @"pause.fill" : @"play.fill";
+            NSString *storedSym = objc_getAssociatedObject(playB, &kGlyphKey);
+            if (![storedSym isEqualToString:sym]) {
+                objc_setAssociatedObject(playB, &kGlyphKey, sym, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithFont:[UIFont systemFontOfSize:26 weight:UIFontWeightSemibold]];
+                UIImage *img = [[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+                if (img) [playB setImage:img forState:UIControlStateNormal];
+            }
         }
     }
     struct { int kind; NSInteger tag; const void *key; } modes[2] = {
