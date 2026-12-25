@@ -77,12 +77,21 @@ jobs:
         id: brewprefix
         run: echo "prefix=$(brew --prefix)" >> "$GITHUB_OUTPUT"
 
+      # Kegs only, NOT the whole prefix: caching all of /usr/local
+      # (Build 520) spends forever in the post-job save. make + ldid
+      # kegs plus their opt/bin links are a few MB and all Theos needs.
       - name: Cache Homebrew packages
         id: brew
         uses: actions/cache@v5.0.3
         with:
-          path: ${{ steps.brewprefix.outputs.prefix }}
-          key: brew-make-ldid-2-${{ runner.arch }}
+          path: |
+            ${{ steps.brewprefix.outputs.prefix }}/Cellar/make
+            ${{ steps.brewprefix.outputs.prefix }}/Cellar/ldid
+            ${{ steps.brewprefix.outputs.prefix }}/opt/make
+            ${{ steps.brewprefix.outputs.prefix }}/opt/ldid
+            ${{ steps.brewprefix.outputs.prefix }}/bin/ldid
+            ${{ steps.brewprefix.outputs.prefix }}/bin/gmake
+          key: brew-make-ldid-3-${{ runner.arch }}
 
       - name: Install Dependencies
         if: steps.brew.outputs.cache-hit != 'true'
