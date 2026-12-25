@@ -419,18 +419,26 @@ static UIButton *YTMUOverlayMakeButton(UIView *parent, id target, SEL act, NSStr
         // page; video mode replaces it with the video surface.
         BOOL musicMode = NO;
         if (portraitF) {
-            NSInteger vdepth = 0;
-            NSMutableArray *cur = [NSMutableArray arrayWithObject:self.view];
-            while (!musicMode && cur.count && vdepth < 7) {
-                NSMutableArray *next = [NSMutableArray array];
-                for (UIView *u in cur) {
-                    if (u.tag == 7330) continue;
+            // DFS like every other walk in this file (the BFS level cap
+            // missed the cells on device). Any visible Carousel view at
+            // cover size, or a big visible artwork image outside our own
+            // overlay/field, counts as the music page. The field image
+            // (tag 7319) is excluded: it exists in video mode too.
+            NSMutableArray *stack = [NSMutableArray arrayWithObject:self.view];
+            NSInteger visits = 0;
+            while (!musicMode && stack.count && visits++ < 6000) {
+                UIView *u = stack.lastObject; [stack removeLastObject];
+                if (u.tag == 7330) continue;
+                if (!u.hidden && u.alpha > .05) {
                     NSString *cn = NSStringFromClass(u.class);
-                    if ([cn containsString:@"PlayerCarouselCell"] && !u.hidden && u.alpha > .05 &&
-                        CGRectGetWidth(u.bounds) >= 200 && CGRectGetHeight(u.bounds) >= 200) { musicMode = YES; break; }
-                    [next addObjectsFromArray:u.subviews];
+                    CGFloat bw = CGRectGetWidth(u.bounds), bh = CGRectGetHeight(u.bounds);
+                    if (bw >= 200 && bh >= 200 &&
+                        ([cn containsString:@"Carousel"] ||
+                         (u.tag != 7319 && [u isKindOfClass:UIImageView.class] && ((UIImageView *)u).image))) {
+                        musicMode = YES; break;
+                    }
                 }
-                cur = next; vdepth++;
+                [stack addObjectsFromArray:u.subviews];
             }
         }
         UIView *ov = objc_getAssociatedObject(self.view, &kOverlayKey);

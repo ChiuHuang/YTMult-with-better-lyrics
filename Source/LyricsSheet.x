@@ -1944,7 +1944,7 @@ static UIView *YTMUPanelHeaderSibling(UIView *container) {
     if (!parent) return nil;
     for (UIView *sub in parent.subviews) {
         if (sub == container) continue;
-        if ([NSStringFromClass([sub class]) isEqualToString:@"YTEngagementPanelHeaderView"]) return sub;
+        if ([NSStringFromClass([sub class]) containsString:@"EngagementPanelHeader"]) return sub;
     }
     return nil;
 }
@@ -3144,6 +3144,10 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
         [NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
     if (!low.length) return YES;
     if ([low isEqualToString:@"now playing"]) return YES;
+    if ([low hasPrefix:@"now playing"]) return YES;
+    // YT panel chrome labels the scrape walks past ("播放內容：" above
+    // the embedded lyrics, Build 527 screenshot title).
+    if ([low hasPrefix:@"播放內容"] || [low hasPrefix:@"播放内容"]) return YES;
     // Album/playlist panel labels ("「現主時」合輯" peek sheet under the
     // player) are in the same hierarchy the scrape walks, at header
     // font sizes: never a song title or artist.
