@@ -66,12 +66,23 @@ jobs:
             exit 1
           fi
 
+      # The prefix MUST be resolved at runtime: it is /opt/homebrew on
+      # Apple Silicon but /usr/local on the Intel pool, and the old
+      # hardcoded /opt/homebrew path did not exist there -- the cache
+      # restore missed and the post-job save failed with "Path
+      # Validation Error" on every run since the Intel move, so
+      # `brew install make ldid` (a from-source build, no Intel
+      # bottles anymore) reran every time.
+      - name: Locate Homebrew prefix
+        id: brewprefix
+        run: echo "prefix=$(brew --prefix)" >> "$GITHUB_OUTPUT"
+
       - name: Cache Homebrew packages
         id: brew
         uses: actions/cache@v5.0.3
         with:
-          path: /opt/homebrew
-          key: brew-make-ldid-1
+          path: ${{ steps.brewprefix.outputs.prefix }}
+          key: brew-make-ldid-2-${{ runner.arch }}
 
       - name: Install Dependencies
         if: steps.brew.outputs.cache-hit != 'true'
