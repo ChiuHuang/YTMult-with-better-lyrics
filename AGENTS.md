@@ -27,6 +27,7 @@
   `Open / pending`: only what is genuinely not done.
 
 Current:
+- `[DONE] ses_sizes | sizes matched to Vitrine source constants (SGRTokens/PlayerControls/PlayerLyrics): side margin 16, cover radius 12, lyrics thumbnail 72pt, transport play 44pt / skip 32pt all bare (no circle on play incl. merged lyrics), merged prev/next 24pt. Device verification pending.`
 - `[DONE] ses_morph_smooth | morphs retimed to the Vitrine reference (frames + source constants: lyrics-in 0.3s delay 0.12, crossfade 0.35 ease-in-out, presentation ~0.5s): player Enter/disappear spring now runs on the WatchView host with a softer spring and the cover snapshot flies inside the host; lyrics modal snapshot shrinks into the thumbnail rect while page+table fade in (no spring pop, no blank wash). Device verification pending.`
 - `[DONE] ses_footer_fix | 532 dump feedback addressed: NSNull command crash in debug poll type-checked; footer now created on first portrait pass and toggled by musicMode (was gated on first-pass carousel bounds); action row hidden by its real class YTELMView (from the 21:21 dump). Device verification pending.`
 - `[DONE] ses_ui_tree_button | dashboard "Request UI tree" button ships: POST /api/admin/debug/request-dump queues a one-shot ui_dump command per enrolled device, device polls GET /api/debug/command on its 15s flush tick and runs the existing sendUIDump (lands in logs/ via /log like screenshot dumps); Vitrine skills (9) installed to %USERPROFILE%\\.config\\opencode\\skills. Device verification pending (needs the new build + deployed server pull).`

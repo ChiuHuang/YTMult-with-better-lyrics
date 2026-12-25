@@ -3319,15 +3319,15 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
 
 - (void)ytmu_setLandscapePlaying:(BOOL)playing {
     self.landscapeIsPlaying = playing;
-    // Filled circle + contrasting glyph, keyed on background brightness
-    // (not the OS theme): dark bg -> white circle + black glyph, light bg
-    // -> black circle + white glyph.
+    // Bare glyph, no filled circle (reference player: play is a plain
+    // glyph over the field). Ink keyed on background brightness (not
+    // the OS theme): dark bg -> white glyph, light bg -> black glyph.
     BOOL light = YTMUBgIsLight(self.view);
-    self.landscapePlayButton.backgroundColor = [(light ? [UIColor blackColor] : [UIColor whiteColor])
-        colorWithAlphaComponent:(light ? 0.9 : 0.95)];
-    self.landscapePlayButton.tintColor = (light ? [UIColor whiteColor] : [UIColor blackColor]);
+    self.landscapePlayButton.backgroundColor = [UIColor clearColor];
+    self.landscapePlayButton.tintColor = (light ? [UIColor blackColor] : [UIColor whiteColor]);
     if (@available(iOS 13.0, *)) {
-        UIImage *img = [UIImage systemImageNamed:playing ? @"pause.fill" : @"play.fill"];
+        UIImageSymbolConfiguration *pcfg = [UIImageSymbolConfiguration configurationWithPointSize:28 weight:UIImageSymbolWeightSemibold];
+        UIImage *img = [[UIImage systemImageNamed:playing ? @"pause.fill" : @"play.fill"] imageWithConfiguration:pcfg];
         if (img) {
             [self.landscapePlayButton setImage:img forState:UIControlStateNormal];
             [self.landscapePlayButton setTitle:@"" forState:UIControlStateNormal];
@@ -3341,7 +3341,7 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
 
 - (void)ytmu_setLandscapeTransportIcons {
     if (@available(iOS 13.0, *)) {
-        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIImageSymbolWeightSemibold];
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIImageSymbolWeightSemibold];
         UIImage *prev = [[UIImage systemImageNamed:@"backward.fill"] imageWithConfiguration:cfg];
         UIImage *next = [[UIImage systemImageNamed:@"forward.fill"] imageWithConfiguration:cfg];
         if (prev) {
@@ -4439,8 +4439,8 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
                 self.landscapeArtImageView.image = self.artworkImageView.image;
                 [self ytmu_probeArtworkBrightness:self.artworkImageView.image];
             }
-            CGFloat margin = 20;
-            CGFloat coverS = 52;
+            CGFloat margin = 16;
+            CGFloat coverS = 72;
             CGFloat coverY = safeTopP + 10;
             // The landscape panel views live in self.view coordinates only
             // in landscape; in portrait their frames above were landscape
@@ -7355,7 +7355,7 @@ static void __attribute__((unused)) YTMUAttemptFallbackPresent(NSString *resolve
             // layout, so the snapshot lands exactly on it and vanishes.
             CGFloat snapSafeTop = 0;
             if (@available(iOS 11.0, *)) snapSafeTop = lyricsVC.view.safeAreaInsets.top;
-            CGRect thumbRect = CGRectMake(20, snapSafeTop + 10, 52, 52);
+            CGRect thumbRect = CGRectMake(16, snapSafeTop + 10, 72, 72);
             if (lyricsVC.tableView) lyricsVC.tableView.alpha = 0;
             // Timings from the reference implementation (Vitrine
             // PlayerLyrics.x): lyrics fade in over 0.3s after a 0.12s

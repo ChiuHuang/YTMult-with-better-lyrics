@@ -187,7 +187,7 @@ static void Enter(UIView*v){
                                 options:UIViewAnimationOptionBeginFromCurrentState|UIViewAnimationOptionAllowUserInteraction
                              animations:^{
                 snap.frame=[artwork convertRect:artwork.bounds toView:host];
-                snap.layer.cornerRadius=MIN(34.,MAX(28.,CGRectGetWidth(artwork.bounds)*.075));
+                snap.layer.cornerRadius=12;
             } completion:^(__unused BOOL f){
                 artwork.alpha=1;
                 [snap removeFromSuperview];
@@ -429,9 +429,9 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             CGFloat fy = hH - safeBottom - 50;
             footer.frame = CGRectMake(0, fy, hW, 44);
             footer.hidden = !musicMode;
-            UIView *lb = [footer viewWithTag:7361]; if (lb) lb.frame = CGRectMake(20, 0, 44, 44);
+            UIView *lb = [footer viewWithTag:7361]; if (lb) lb.frame = CGRectMake(16, 0, 44, 44);
             UIView *cb = [footer viewWithTag:7362]; if (cb) { cb.frame = CGRectMake(hW / 2.0 - 22, 0, 44, 44); cb.hidden = !YTMUFooterFindCast(host); }
-            UIView *qb = [footer viewWithTag:7363]; if (qb) qb.frame = CGRectMake(hW - 64, 0, 44, 44);
+            UIView *qb = [footer viewWithTag:7363]; if (qb) qb.frame = CGRectMake(hW - 60, 0, 44, 44);
             [host bringSubviewToFront:footer];
         }
     }
@@ -505,13 +505,13 @@ static UIView *YTMUFooterFindCast(UIView *root) {
     %orig;if(!PlayerV2()||CGRectGetWidth(self.bounds)<300)return;
     self.backgroundColor=UIColor.clearColor;self.contentView.backgroundColor=UIColor.clearColor;self.contentView.opaque=NO;self.clipsToBounds=NO;
     NSMutableArray*queue=[NSMutableArray arrayWithObject:self.contentView];
-    while(queue.count){UIView*v=queue.firstObject;[queue removeObjectAtIndex:0];[queue addObjectsFromArray:v.subviews];if(IsArtwork(v)&&CGRectGetWidth(v.bounds)>=240&&CGRectGetHeight(v.bounds)>=240){v.layer.cornerRadius=MIN(34.,MAX(28.,CGRectGetWidth(v.bounds)*.075));v.layer.cornerCurve=kCACornerCurveContinuous;v.layer.masksToBounds=YES;v.layer.borderWidth=.8;v.layer.borderColor=[UIColor colorWithWhite:1 alpha:.22].CGColor;ApplyDrop(v.superview,.30,24,12);
+    while(queue.count){UIView*v=queue.firstObject;[queue removeObjectAtIndex:0];[queue addObjectsFromArray:v.subviews];if(IsArtwork(v)&&CGRectGetWidth(v.bounds)>=240&&CGRectGetHeight(v.bounds)>=240){v.layer.cornerRadius=12.;v.layer.cornerCurve=kCACornerCurveContinuous;v.layer.masksToBounds=YES;v.layer.borderWidth=.8;v.layer.borderColor=[UIColor colorWithWhite:1 alpha:.22].CGColor;ApplyDrop(v.superview,.30,24,12);
         // LANDSCAPE CROP: in landscape the artwork mount is 16:9 while the
         // album cover is 1:1, and YT letterboxes it -- black (or the ambient
         // ambient-tint fill) bars stick out around the square art. AspectFill
         // crops instead of fitting; when the aspects already match (every
         // portrait square mount) fill and fit are identical, so this is a
-        // landscape-only difference and needs no orientation check.</think><tool_call>edit<arg_key>newString</arg_key><arg_value>    while(queue.count){UIView*v=queue.firstObject;[queue removeObjectAtIndex:0];[queue addObjectsFromArray:v.subviews];if(IsArtwork(v)&&CGRectGetWidth(v.bounds)>=240&&CGRectGetHeight(v.bounds)>=240){v.layer.cornerRadius=MIN(34.,MAX(28.,CGRectGetWidth(v.bounds)*.075));v.layer.cornerCurve=kCACornerCurveContinuous;v.layer.masksToBounds=YES;v.layer.borderWidth=.8;v.layer.borderColor=[UIColor colorWithWhite:1 alpha:.22].CGColor;ApplyDrop(v.superview,.30,24,12);
+        // landscape-only difference and needs no orientation check.</think><tool_call>edit<arg_key>newString</arg_key><arg_value>    while(queue.count){UIView*v=queue.firstObject;[queue removeObjectAtIndex:0];[queue addObjectsFromArray:v.subviews];if(IsArtwork(v)&&CGRectGetWidth(v.bounds)>=240&&CGRectGetHeight(v.bounds)>=240){v.layer.cornerRadius=12.;v.layer.cornerCurve=kCACornerCurveContinuous;v.layer.masksToBounds=YES;v.layer.borderWidth=.8;v.layer.borderColor=[UIColor colorWithWhite:1 alpha:.22].CGColor;ApplyDrop(v.superview,.30,24,12);
         // LANDSCAPE CROP: in landscape the artwork mount is 16:9 while the
         // album cover is 1:1, and YT letterboxes the fit -- black (or YT's
         // ambient tint) bars stick out around the square art. AspectFill
@@ -525,7 +525,7 @@ static UIView *YTMUFooterFindCast(UIView *root) {
         // background paint WITHOUT masksToBounds, so this must not set
         // clipping here -- the drop shadow lives on these views and a clip
         // would amputate it.
-        for(UIView*base=v.superview;base&&base!=self.contentView&&base!=self;base=base.superview){base.layer.cornerRadius=MIN(34.,MAX(28.,CGRectGetWidth(v.bounds)*.075));base.layer.cornerCurve=kCACornerCurveContinuous;}
+        for(UIView*base=v.superview;base&&base!=self.contentView&&base!=self;base=base.superview){base.layer.cornerRadius=12.;base.layer.cornerCurve=kCACornerCurveContinuous;}
         // Carousel depth: the centered page sits full-size, neighbours
         // shrink and dim as they leave center (Vitrine's cover rest).
         {
@@ -716,19 +716,12 @@ static UIView *YTMUFooterFindCast(UIView *root) {
     for (UIView *v in btns) {
         BOOL play = playBtn ? (v == playBtn) : IsPlay(v);
         CGFloat d = MIN(CGRectGetWidth(v.bounds), CGRectGetHeight(v.bounds));
-        // Bare glyphs except play (Vitrine PlayerControls): the glass
-        // circle stays only on play/pause; prev/next/shuffle/repeat are
-        // plain glyphs over the field, their own buttons and actions.
+        // Bare glyphs for every control incl. play (Vitrine
+        // PlayerControls: skip 32pt, play 44pt, no circle fill on any).
         UIVisualEffectView *g = objc_getAssociatedObject(v, kGlass);
-        if (play) {
-            ApplyGlass(v, v.bounds, d / 2, .58);
-            g = objc_getAssociatedObject(v, kGlass);
-            g.contentView.backgroundColor = YTMUSongAccent(.26);
-            g.layer.borderColor = YTMUSongAccent(.56).CGColor;
-        } else {
-            if (g) g.hidden = YES;
-            v.backgroundColor = UIColor.clearColor;
-        }
+        if (g) g.hidden = YES;
+        v.backgroundColor = UIColor.clearColor;
+        (void)d;
         v.tintColor = ink;
         ApplyDrop(v, play ? .30 : .10, play ? 15 : 5, play ? 6 : 2);
         // Vitrine-style glyphs: one consistent SF Symbol set drawn over YT's
@@ -747,7 +740,7 @@ static UIView *YTMUFooterFindCast(UIView *root) {
         if (sym.length && [v respondsToSelector:@selector(setImage:forState:)] && [v respondsToSelector:@selector(currentImage)]) {
             UIImage *stored = objc_getAssociatedObject(v, &kGlyphKey);
             if (((UIButton *)v).currentImage != stored) {
-                UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithFont:[UIFont systemFontOfSize:d * 0.40 weight:UIFontWeightSemibold]];
+                UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithFont:[UIFont systemFontOfSize:(play ? 44. : 32.) weight:UIFontWeightRegular]];
                 UIImage *img = [[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
                 if (img) {
                     [(UIButton *)v setImage:img forState:UIControlStateNormal];
