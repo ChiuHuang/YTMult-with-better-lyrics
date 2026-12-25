@@ -786,9 +786,16 @@ static NSString *YTMUArtistCredit(NSDictionary *recording) {
         NSError *err = nil;
         CHHapticPattern *pattern = [[CHHapticPattern alloc] initWithDictionary:hapticDict error:&err];
         if (pattern && !err) {
-            id<CHHapticPatternPlayer> player = [self.engine createPlayerWithPattern:pattern error:nil];
-            [player startAtTime:CHHapticTimeImmediate error:nil];
-            return;
+            // The engine can stop between the isEngineRunning check and
+            // here (system interruption on leave/lock); CoreHaptics
+            // THROWS checkEngineRunning instead of failing softly --
+            // that was the Build 517 crash on leaving the player.
+            @try {
+                id<CHHapticPatternPlayer> player = [self.engine createPlayerWithPattern:pattern error:&err];
+                if (player && [player startAtTime:CHHapticTimeImmediate error:&err]) return;
+            } @catch (NSException *e) {
+                self.isEngineRunning = NO;
+            }
         }
     }
     // UIKit fallback
@@ -1237,7 +1244,10 @@ static dispatch_queue_t YTMUTapticConvertQueue(void) {
 #pragma mark - Server Music Haptics events
 
 - (void)serverHapticsStop {
-    if (self.serverHapticsPlayer) [self.serverHapticsPlayer stopAtTime:CHHapticTimeImmediate error:nil];
+    if (self.serverHapticsPlayer) {
+        @try { [self.serverHapticsPlayer stopAtTime:CHHapticTimeImmediate error:nil]; }
+        @catch (NSException *e) { self.isEngineRunning = NO; }
+    }
     self.serverHapticsPlayer = nil;
     self.serverHapticsSegment = -1;
     self.serverHapticsPaused = NO;
@@ -1341,16 +1351,31 @@ static dispatch_queue_t YTMUTapticConvertQueue(void) {
             return;
         }
         if (self.tapticLiveMode) [self tapticTeardown];
-        [self.serverHapticsPlayer stopAtTime:CHHapticTimeImmediate error:nil];
-        id<CHHapticAdvancedPatternPlayer> player = [self.engine createAdvancedPlayerWithPattern:pattern error:&error];
+        @try { [self.serverHapticsPlayer stopAtTime:CHHapticTimeImmediate error:nil]; } @catch (NSException *e) { self.isEngineRunning = NO; }
+        id<CHHapticAdvancedPatternPlayer> player = nil;
+        @try {
+            player = [self.engine createAdvancedPlayerWithPattern:pattern error:&error];
+        } @catch (NSException *e) {
+            self.isEngineRunning = NO;
+            YTMUAudioNote(@"taptic", @"Server haptics player threw (engine stopped?)");
+            [self serverHapticsStop];
+            return;
+        }
         if (!player || error) { YTMUAudioNote(@"taptic", [NSString stringWithFormat:@"Server haptics player failed code=%ld", (long)error.code]); return; }
         player.completionHandler = ^(__unused NSError *ignored) {};
         double intra = pos - segment * 10.0;
         self.serverHapticsPlayer = player;
         self.serverHapticsSegment = segment;
         self.serverHapticsPaused = NO;
-        if (![player startAtTime:CHHapticTimeImmediate error:&error]
-            || (intra > 0.05 && ![player seekToOffset:intra error:&error])) {
+        BOOL started = NO;
+        @try {
+            started = [player startAtTime:CHHapticTimeImmediate error:&error]
+                && (intra <= 0.05 || [player seekToOffset:intra error:&error]);
+        } @catch (NSException *e) {
+            self.isEngineRunning = NO;
+            started = NO;
+        }
+        if (!started) {
             YTMUAudioNote(@"taptic", [NSString stringWithFormat:@"Server haptics start failed segment=%ld code=%ld", (long)segment, (long)error.code]);
             [self serverHapticsStop];
             return;
@@ -1359,12 +1384,17 @@ static dispatch_queue_t YTMUTapticConvertQueue(void) {
             YTMUAudioNote(@"taptic", [NSString stringWithFormat:@"Server haptics segment=%ld time=%.2f", (long)segment, pos]);
     } else if (self.serverHapticsPlayer) {
         BOOL paused = (now - self.serverHapticsLastAdvanceAt > 0.35);
-        if (paused && !self.serverHapticsPaused) {
-            [self.serverHapticsPlayer pauseAtTime:CHHapticTimeImmediate error:nil];
-            self.serverHapticsPaused = YES;
-        } else if (!paused && self.serverHapticsPaused) {
-            [self.serverHapticsPlayer resumeAtTime:CHHapticTimeImmediate error:nil];
-            self.serverHapticsPaused = NO;
+        @try {
+            if (paused && !self.serverHapticsPaused) {
+                [self.serverHapticsPlayer pauseAtTime:CHHapticTimeImmediate error:nil];
+                self.serverHapticsPaused = YES;
+            } else if (!paused && self.serverHapticsPaused) {
+                [self.serverHapticsPlayer resumeAtTime:CHHapticTimeImmediate error:nil];
+                self.serverHapticsPaused = NO;
+            }
+        } @catch (NSException *e) {
+            self.isEngineRunning = NO;
+            [self serverHapticsStop];
         }
     }
 }
@@ -1880,9 +1910,20 @@ void YTMUTapticDebugAB(void (^progress)(NSUInteger), void (^completion)(BOOL)) {
             NSError *error = nil;
             CHHapticEngine *engine = [[CHHapticEngine alloc] initAndReturnError:&error];
             engine.playsHapticsOnly = YES;
-            id<CHHapticAdvancedPatternPlayer> player = [engine createAdvancedPlayerWithPattern:pattern error:&error];
-            if (!player || ![engine startAndReturnError:&error]) {
+            // Engine must be RUNNING before a player is created on it;
+            // creating first throws checkEngineRunning once the engine
+            // has stopped (leave/background race).
+            id<CHHapticAdvancedPatternPlayer> player = nil;
+            @try {
+                if ([engine startAndReturnError:&error]) {
+                    player = [engine createAdvancedPlayerWithPattern:pattern error:&error];
+                }
+            } @catch (NSException *e) {
+                player = nil;
+            }
+            if (!player) {
                 YTMUAudioNote(@"taptic", [NSString stringWithFormat:@"A/B engine failed code=%ld", (long)error.code]);
+                @try { [engine stopWithCompletionHandler:nil]; } @catch (NSException *e) { }
                 sTapticABPending = NO; completion(NO); return;
             }
             sTapticABActive = YES;
@@ -1896,8 +1937,8 @@ void YTMUTapticDebugAB(void (^progress)(NSUInteger), void (^completion)(BOOL)) {
                 finished = YES;
                 [timer invalidate]; timer = nil;
                 player.completionHandler = ^(__unused NSError *ignored){};
-                [player stopAtTime:CHHapticTimeImmediate error:NULL];
-                [engine stopWithCompletionHandler:nil];
+                @try { [player stopAtTime:CHHapticTimeImmediate error:NULL]; } @catch (NSException *e) { }
+                @try { [engine stopWithCompletionHandler:nil]; } @catch (NSException *e) { }
                 sTapticABActive = NO;
                 sTapticABPending = NO;
                 NSDictionary *info = center.nowPlayingInfo;
@@ -1920,7 +1961,10 @@ void YTMUTapticDebugAB(void (^progress)(NSUInteger), void (^completion)(BOOL)) {
                     lastPosition = position;
                     if (!currentRate || currentRate.doubleValue != 0. || !stable) return;
                     player.completionHandler = ^(NSError *playError){ dispatch_async(dispatch_get_main_queue(), ^{ finish(playError == nil); }); };
-                    if (![player startAtTime:CHHapticTimeImmediate error:NULL]) { finish(NO); return; }
+                    BOOL abStarted = NO;
+                    @try { abStarted = [player startAtTime:CHHapticTimeImmediate error:NULL]; }
+                    @catch (NSException *e) { abStarted = NO; }
+                    if (!abStarted) { finish(NO); return; }
                     started = now; progress(1);
                 } else if (!currentRate || currentRate.doubleValue != 0. || fabs(position-lastPosition)>.12 || now-started > pattern.duration+1.) {
                     finish(NO);

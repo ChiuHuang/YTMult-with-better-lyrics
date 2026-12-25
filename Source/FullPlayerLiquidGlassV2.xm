@@ -28,6 +28,7 @@ static char kOverlayLinkKey;
 static char kNativePlayKey;
 static char kNativeShuffleKey;
 static char kNativeRepeatKey;
+static char kOverlayStateKey;
 static const void *kGlass = &kGlassKey;
 static const void *kAnimated = &kAnimatedKey;
 static const void *kField = &kFieldKey;
@@ -418,13 +419,30 @@ static UIButton *YTMUOverlayMakeButton(UIView *parent, id target, SEL act, NSStr
                 NSMutableArray *next = [NSMutableArray array];
                 for (UIView *u in cur) {
                     if (u.tag == 7330) continue;
-                    if ([NSStringFromClass(u.class) containsString:@"VideoOverlay"] && !u.hidden && u.alpha > .05) { videoMode = YES; break; }
+                    // Size-gated: a VideoOverlay container exists in the
+                    // music hierarchy too (zero/small frame); only a real
+                    // video surface (Build 517 overlay never appeared
+                    // because the loose check matched the placeholder).
+                    if ([NSStringFromClass(u.class) containsString:@"VideoOverlay"] && !u.hidden && u.alpha > .05 &&
+                        CGRectGetWidth(u.bounds) >= 240 && CGRectGetHeight(u.bounds) >= 120) { videoMode = YES; break; }
                     [next addObjectsFromArray:u.subviews];
                 }
                 cur = next; vdepth++;
             }
         }
         UIView *ov = objc_getAssociatedObject(self.view, &kOverlayKey);
+        // Transition-only diagnostics (never per-pass): if the overlay
+        // still does not appear on device, one log line says why.
+        {
+            NSInteger wantState = !portraitF ? 2 : (videoMode ? 3 : 1);
+            NSInteger wasState = [objc_getAssociatedObject(self.view, &kOverlayStateKey) integerValue];
+            if (wantState != wasState) {
+                objc_setAssociatedObject(self.view, &kOverlayStateKey, @(wantState), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                sendDebugLog(wantState == 1 ? @"[MUSIC] player overlay ON" :
+                             wantState == 2 ? @"[MUSIC] player overlay OFF (not portrait)" :
+                                            @"[MUSIC] player overlay OFF (video mode)");
+            }
+        }
         if (!portraitF || videoMode) {
             if (ov) ov.hidden = YES;
         } else {

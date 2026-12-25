@@ -4478,6 +4478,17 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
             self.landscapeExitButton.layer.cornerRadius = 16;
             UIButton *headerClose = YTMUHeaderCloseButton(self.tableView.tableHeaderView);
             if (headerClose) headerClose.hidden = YES;
+            // The whole table-header chrome (X, provider menu, Sing/
+            // Taptic stream toggles, status label) scrolls with the
+            // table and reads as foreign UI inside the merged page
+            // (Build 517 screenshot: a second X row under the title).
+            // The merged page's own controls replace all of it; the
+            // landscape toolbar keeps provider access in landscape.
+            if (self.headerMenuButton) self.headerMenuButton.hidden = YES;
+            if (self.tapticStreamButton) self.tapticStreamButton.hidden = YES;
+            if (self.singStreamButton) self.singStreamButton.hidden = YES;
+            UIView *hdrStatus = [self.tableView.tableHeaderView viewWithTag:8888];
+            if (hdrStatus) hdrStatus.hidden = YES;
             UIView *grabber = YTMUGrabberView(self.view);
             if (grabber) grabber.hidden = YES;
             if (safeBottomP == 0 && self.view.window) {
@@ -4554,6 +4565,11 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
             if (self.mergedVolumeView) self.mergedVolumeView.hidden = YES;
             if (self.mergedQueueButton) self.mergedQueueButton.hidden = YES;
             if (self.mergedLyricButton) self.mergedLyricButton.hidden = YES;
+            // Restore the header stream toggles the merged pass hid.
+            if (self.tapticStreamButton) self.tapticStreamButton.hidden = NO;
+            if (self.singStreamButton) self.singStreamButton.hidden = NO;
+            UIView *hdrStatus2 = [self.tableView.tableHeaderView viewWithTag:8888];
+            if (hdrStatus2) hdrStatus2.hidden = NO;
             // Restore tableView to full bounds
             self.tableView.frame = self.view.bounds;
         }
@@ -7349,6 +7365,34 @@ static void __attribute__((unused)) YTMUAttemptFallbackPresent(NSString *resolve
 
 void openLyricsFromViewController(UIViewController *parentVC) {
     sendDebugLog(@"[MUSIC] openLyricsFromViewController called");
+    // Toggle: pressing lyrics while lyrics are already up closes them
+    // (Apple Music behaviour). Re-entering the open path instead
+    // collapsed the embedded panel and re-presented mid-collapse --
+    // the corrupted half-sheet in the Build 517 screenshot (p4).
+    {
+        UIViewController *topNow = topMostViewController();
+        YTMULyricsViewController *up = nil;
+        if (topNow && [topNow isKindOfClass:[YTMULyricsViewController class]]) {
+            up = (YTMULyricsViewController *)topNow;
+        } else if (topNow && [topNow.presentedViewController isKindOfClass:[YTMULyricsViewController class]]) {
+            up = (YTMULyricsViewController *)topNow.presentedViewController;
+        }
+        if (up) {
+            [up dismissModal];
+            sendDebugLog(@"[MUSIC] openLyrics: lyrics already up (modal), toggled closed");
+            return;
+        }
+        if (isLyricsViewVisibleOnScreen()) {
+            UIWindow *win = [UIApplication sharedApplication].keyWindow;
+            UIView *embedded = win ? [win viewWithTag:9999] : nil;
+            UIViewController *owner = embedded ? [embedded _viewControllerForAncestor] : nil;
+            if ([owner isKindOfClass:[YTMULyricsViewController class]]) {
+                [(YTMULyricsViewController *)owner dismissModal];
+                sendDebugLog(@"[MUSIC] openLyrics: lyrics already up (embedded), toggled closed");
+                return;
+            }
+        }
+    }
     NSString *resolvedVideoID = YTMUResolveVideoIDForOpen(nil);
     if (!resolvedVideoID) {
         sendDebugLog(@"[WARN] openLyrics: no video ID could be resolved");
