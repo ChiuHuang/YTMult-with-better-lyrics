@@ -5,6 +5,7 @@
 #import "Headers/Localization.h"
 #import "YTMUVisualStyle.h"
 #import "YTMULiquidGlassPreferences.h"
+#import "Utils/YTMUS2TConversion.h"
 #import <MediaPlayer/MediaPlayer.h>
 
 // Provider candidates cache, keyed by video ID, PROCESS-lifetime, not
@@ -182,8 +183,10 @@ static NSDictionary *YTMULyricTextAttributes(UIFont *font, NSTextAlignment align
 static int g_ytmu_bgLight = -1; // -1 unknown, 0 dark bg, 1 light bg
 
 static BOOL YTMUBgIsLight(UIView *refView) {
-    if (g_ytmu_bgLight >= 0) return g_ytmu_bgLight == 1;
-    if (refView) return YTMUInterfaceIsLight(refView);
+    (void)refView;
+    // Forced dark chrome (reference player look): white ink on a darkened
+    // blurred field for every cover, bright or dark. The sampled bucket
+    // still drives the artwork-tinted ink hue via s_ytmuArtworkMean.
     return NO;
 }
 
@@ -260,11 +263,30 @@ static UIBlurEffectStyle YTMUBgBlurStyle(UIView *refView) {
 // above. Both copies (viewDidLoad + ytmu_refreshBgDerivedInk) read it, so the
 // two can never drift apart.
 static CGFloat YTMUBgOverlayAlpha(UIView *refView) {
-    return YTMUBgIsLight(refView) ? 0.22 : 0.40;
+    (void)refView;
+    return 0.55;
 }
 static UIColor *YTMUBgOverlayColor(UIView *refView) {
     UIColor *shade = YTMULGBlendColor([UIColor blackColor], YTMULGOlive(), .36);
     return [shade colorWithAlphaComponent:YTMUBgOverlayAlpha(refView)];
+}
+
+// Device-side simplified->traditional display conversion, gated by the
+// existing lyricsAutoZhConvert setting (default on) and a Traditional
+// target. The server converts too when OpenCC is installed there; this
+// pass covers the paths it misses (deployed server without OpenCC,
+// LLM/Google output that came back in Simplified characters).
+static BOOL YTMUAutoZhConvertEnabled(void) {
+    NSString *lang = YTMUTargetLang();
+    BOOL tradTarget = [lang isEqualToString:@"zh-TW"] || [lang containsString:@"Hant"];
+    if (!tradTarget) return NO;
+    return YTMULyricsPreference(@"lyricsAutoZhConvert", YES);
+}
+static BOOL YTMUTextHasKana(NSString *text) {
+    if (!text.length) return NO;
+    NSMutableCharacterSet *kana = [NSMutableCharacterSet characterSetWithRange:(NSRange){0x3040, 0x31FF}];
+    [kana addCharactersInRange:(NSRange){0xFF66, 0xFF9F}];
+    return [text rangeOfCharacterFromSet:kana].location != NSNotFound;
 }
 // Mean artwork color for the song-tinted background wash.
 static UIColor *YTMUArtworkAverageColor(UIImage *img) {
@@ -4944,10 +4966,10 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
     UIColor *mean = YTMUArtworkAverageColor(img);
     BOOL meanMoved = (mean != s_ytmuArtworkMean) && ![mean isEqual:s_ytmuArtworkMean];
     YTMUSetArtworkMeanColor(mean);
-    int light = (lum > 0.55) ? 1 : 0;
+    int light = 0; // forced dark chrome (see YTMUBgIsLight); lum sampled for the log + mean tint only
     if (light == g_ytmu_bgLight && !meanMoved) return;
     g_ytmu_bgLight = light;
-    sendDebugLog([NSString stringWithFormat:@"[MUSIC] bg luminance %.2f -> %@ ink (tint %@)", lum, light ? @"black" : @"white", mean ? @"artwork" : @"none"]);
+    sendDebugLog([NSString stringWithFormat:@"[MUSIC] bg luminance %.2f -> white ink (forced dark, tint %@)", lum, mean ? @"artwork" : @"none"]);
     [self ytmu_refreshBgDerivedInk];
 }
 
@@ -6998,6 +7020,13 @@ static NSTextAlignment YTMUVoiceAlignment(NSDictionary *lyric) {
     cell.transLabel.textAlignment = cell.ytmu_textAlign;
     BOOL hasWords = [lyric[@"wordSynced"] boolValue] && [(NSArray *)lyric[@"parts"] count] > 0;
     if (hasWords) displayText = [self wbwDisplayTextForLyric:lyric ranges:NULL];
+    // Device-side script conversion (existing lyricsAutoZhConvert pref):
+    // Han lyric lines from a Simplified source read Traditional on a
+    // Traditional target even when the server has no OpenCC. Kana lines
+    // are never touched (kanji in Japanese is not Simplified Chinese).
+    if (displayText.length && YTMUAutoZhConvertEnabled() && !YTMUTextHasKana(displayText)) {
+        displayText = YTMUConvertSimplifiedToTraditional(displayText);
+    }
     cell.lyricLabel.alpha = 1.0;
     // A reconfigure is the only place a half-finished pop or sway can be
     // dropped, and both live on the pair of copies.
@@ -7069,6 +7098,13 @@ static NSTextAlignment YTMUVoiceAlignment(NSDictionary *lyric) {
 
     NSString *translated = lyric[@"translated"];
     NSString *rawText = [lyric[@"text"] isKindOfClass:[NSString class]] ? lyric[@"text"] : @"";
+    // Translation text converts unconditionally (it is already in the
+    // target language; Simplified output from the model/Google is the
+    // common case this pref exists for).
+    if (translated.length && YTMUAutoZhConvertEnabled()) {
+        translated = YTMUConvertSimplifiedToTraditional(translated);
+        rawText = YTMUTextHasKana(rawText) ? rawText : YTMUConvertSimplifiedToTraditional(rawText);
+    }
     if (translated && translated.length > 0 && ![translated isEqualToString:rawText]) {
         cell.transLabel.text = translated;
         cell.transLabel.hidden = NO;
