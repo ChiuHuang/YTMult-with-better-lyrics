@@ -449,6 +449,9 @@ void YTMUDebugDeviceNoteLog(NSString *src, NSString *line);
 // its hash, so this is the one place the credential for GET /api/debug/fetch
 // (X-YTMU-Debug-Token header) can be copied from.
 NSString *YTMUDebugDeviceToken(void);
+// Runs the screenshot-triggered UI dump on demand (dashboard-requested
+// via the debug command poll in DebugDeviceMode.x).
+void YTMUDebugRequestUIDump(void);
 // Opens the vendored FLEX explorer (Source/FLEXBridge.x). Debug page
 // row + status-bar long-press (token-gated) are the only entries.
 void YTMUDebugShowFLEX(void);

@@ -68,6 +68,7 @@ static BOOL YTMUDebugSkipURL(NSString *url) {
 }
 
 static void YTMUDebugFlush(void);
+static void YTMUDebugPollCommand(void);
 
 static void YTMUDebugStartFlushTimer(void) {
     static dispatch_once_t once;
@@ -75,10 +76,43 @@ static void YTMUDebugStartFlushTimer(void) {
         dispatch_async(dispatch_get_main_queue(), ^{
             // Block form: a selector timer would retain its target forever.
             [NSTimer scheduledTimerWithTimeInterval:kYTMUDebugFlushInterval repeats:YES block:^(NSTimer *timer) {
+                YTMUDebugPollCommand();
                 YTMUDebugFlush();
             }];
         });
     });
+}
+
+// Dashboard-queued commands (currently just ui_dump): the server pops
+// one per poll, so this runs at most once per request. Riding the flush
+// tick keeps the cadence at 15s with no second timer and no socket the
+// app has to hold open.
+static BOOL g_ytmuDebugPollInFlight = NO;
+static void YTMUDebugPollCommand(void) {
+    if (!YTMUDebugDeviceEnabled()) return;
+    NSString *token = [[NSUserDefaults standardUserDefaults] stringForKey:kYTMUDebugTokenKey];
+    if (!token.length || g_ytmuDebugPollInFlight) return;
+    g_ytmuDebugPollInFlight = YES;
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:
+        [NSURL URLWithString:[NSString stringWithFormat:@"%@/api/debug/command", YTMUApiBase()]]];
+    request.HTTPMethod = @"GET";
+    request.timeoutInterval = 20;
+    [request setValue:token forHTTPHeaderField:@"X-YTMU-Debug-Token"];
+    [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        g_ytmuDebugPollInFlight = NO;
+        NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]]
+            ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        if (status == 401) {
+            [[NSUserDefaults standardUserDefaults] removeObjectForKey:kYTMUDebugTokenKey];
+            return;
+        }
+        if (error || status >= 400 || !data) return;
+        NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if ([json[@"command"] isEqualToString:@"ui_dump"]) {
+            NSLog(@"[YTMU-DEBUG] ui_dump requested from dashboard");
+            YTMUDebugRequestUIDump();
+        }
+    }] resume];
 }
 
 static void YTMUDebugFlush(void) {

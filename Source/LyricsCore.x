@@ -1452,6 +1452,15 @@ static void sendUIDump(void) {
     }
 }
 
+// Dashboard-requested dump (Debug device command poll): same capture
+// and upload path as the screenshot trigger, on the main queue because
+// the walk touches live views.
+void YTMUDebugRequestUIDump(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        sendUIDump();
+    });
+}
+
 UIViewController *topMostViewController(void) {
     UIWindow *keyWin = [UIApplication sharedApplication].keyWindow;
     if (!keyWin) {

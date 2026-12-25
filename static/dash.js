@@ -3153,6 +3153,18 @@
     try { renderDebugDevices(await json('/api/admin/debug/devices')); }
     catch (e) { console.warn('debug devices load failed', e); }
   };
+  const requestDebugDump = async () => {
+    const btn = $('#ddbg-dump');
+    if (btn) btn.loading = true;
+    try {
+      const d = await (await API('/api/admin/debug/request-dump', {method: 'POST',
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({})})).json();
+      if (!d.ok) throw new Error(d.error || 'request failed');
+      const n = (d.devices || []).length;
+      mdui.snackbar({message: n ? `UI tree requested from ${n} device(s) - dump lands in the log within ~15s` : 'No enrolled device to ask'});
+    } catch (e) { mdui.snackbar({message: 'UI tree request failed: ' + e.message}); }
+    if (btn) btn.loading = false;
+  };
   const generateDebugOtp = async () => {
     const btn = $('#ddbg-otp');
     if (btn) btn.loading = true;
@@ -3506,6 +3518,9 @@
 
     const debugOtpBtn = $('#ddbg-otp');
     if (debugOtpBtn) debugOtpBtn.addEventListener('click', generateDebugOtp);
+
+    const debugDumpBtn = $('#ddbg-dump');
+    if (debugDumpBtn) debugDumpBtn.addEventListener('click', requestDebugDump);
 
     const isrcRefreshBtn = $('#isrc-refresh');
     if (isrcRefreshBtn) isrcRefreshBtn.addEventListener('click', loadISRC);
