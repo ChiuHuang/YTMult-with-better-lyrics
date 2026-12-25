@@ -92,24 +92,38 @@ static void Enter(UIView*v){
     if([objc_getAssociatedObject(v,kAnimated)boolValue])return;
     objc_setAssociatedObject(v,kAnimated,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if(UIAccessibilityIsReduceMotionEnabled())return;
+    // The spring/grow runs on the WATCH view (the dump-verified
+    // full-screen host), not NPVC.view: NPVC.view is only the bottom
+    // strip, so springing it alone read as a fast incoherent pop while
+    // the carousel/header siblings stayed put (screen-recording
+    // feedback). Softer spring to match the reference's grown entrance.
+    UIView *host=v;
+    @try{
+        UIViewController *vc=[v _viewControllerForAncestor];
+        id parent=vc?[vc valueForKey:@"parentViewController"]:nil;
+        if(parent&&[parent respondsToSelector:@selector(view)]){
+            UIView *pv=[parent valueForKey:@"view"];
+            if([pv isKindOfClass:[UIView class]])host=pv;
+        }
+    }@catch(NSException*e){host=v;}
     // Whole-page morph (up-level): the sheet itself springs from a
-    // mini-bar-shaped rest pose (scale anchored bottom, .92) while the
+    // mini-bar-shaped rest pose (scale anchored bottom) while the
     // cover snapshot grows, so cover + title + controls rise together
     // instead of the cover popping over a flat fade.
     // anchorPoint without position compensation shifts the layer by half
     // its height (Build 510: everything offset after the morph). Move
     // position with the anchor so the frame stays put; restore both.
-    CGPoint oldAnchor=v.layer.anchorPoint;
-    CGPoint oldPos=v.layer.position;
-    v.layer.anchorPoint=CGPointMake(.5,1);
-    v.layer.position=CGPointMake(oldPos.x+(oldAnchor.x-.5)*CGRectGetWidth(v.bounds),
-                                  oldPos.y+(oldAnchor.y-1)*CGRectGetHeight(v.bounds));
-    v.alpha=0;v.transform=CGAffineTransformMakeScale(.92,.92);
-    [UIView animateWithDuration:.5 delay:0 usingSpringWithDamping:.86 initialSpringVelocity:.24 options:UIViewAnimationOptionAllowUserInteraction animations:^{
-        v.alpha=1;v.transform=CGAffineTransformIdentity;
+    CGPoint oldAnchor=host.layer.anchorPoint;
+    CGPoint oldPos=host.layer.position;
+    host.layer.anchorPoint=CGPointMake(.5,1);
+    host.layer.position=CGPointMake(oldPos.x+(oldAnchor.x-.5)*CGRectGetWidth(host.bounds),
+                                  oldPos.y+(oldAnchor.y-1)*CGRectGetHeight(host.bounds));
+    host.alpha=0;host.transform=CGAffineTransformMakeScale(.95,.95);
+    [UIView animateWithDuration:.55 delay:0 usingSpringWithDamping:.92 initialSpringVelocity:.16 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+        host.alpha=1;host.transform=CGAffineTransformIdentity;
     }completion:^(__unused BOOL f){
-        v.layer.anchorPoint=oldAnchor;
-        v.layer.position=oldPos;
+        host.layer.anchorPoint=oldAnchor;
+        host.layer.position=oldPos;
     }];
     // Continuous mini-to-full morph (Vitrine): snapshot the mini bar's
     // cover (40pt tile, bottom-left of the bar) and grow it into the full
@@ -118,7 +132,7 @@ static void Enter(UIView*v){
     // the previous layout survives -- the snapshot is taken from the image
     // view still in the hierarchy if YT has not removed it yet, else the
     // cached artwork image at the morph's start frame.
-    NSMutableArray *stack=[NSMutableArray arrayWithObject:v];
+    NSMutableArray *stack=[NSMutableArray arrayWithObject:host];
     UIView *artwork=nil;
     while(stack.count){UIView *u=stack.lastObject;[stack removeLastObject];if(u.tag!=7317&&u.tag!=7331&&u.tag!=7333&&[u isKindOfClass:UIImageView.class]&&((UIImageView*)u).image&&CGRectGetWidth(u.bounds)>=240){artwork=u;break;}[stack addObjectsFromArray:u.subviews];}
     if(artwork){
@@ -152,8 +166,8 @@ static void Enter(UIView*v){
             snap.contentMode=UIViewContentModeScaleAspectFill; snap.clipsToBounds=YES;
             snap.userInteractionEnabled=NO; snap.tag=7317;
             snap.layer.cornerRadius=7; snap.layer.cornerCurve=kCACornerCurveContinuous;
-            snap.frame=[v convertRect:miniRect fromView:nil];
-            [v addSubview:snap];
+            snap.frame=[host convertRect:miniRect fromView:nil];
+            [host addSubview:snap];
             artwork.alpha=0;
             // Failsafe removal: a torn-down morph (quick dismiss) can
             // miss the animation completion, leaving the snapshot
@@ -169,18 +183,18 @@ static void Enter(UIView*v){
             // (the previous song's frame ghosting through, Build 503
             // screenshot 2). The snapshot lands exactly on the cover rect
             // and is removed in the same beat the real artwork reappears.
-            [UIView animateWithDuration:.55 delay:.05 usingSpringWithDamping:.84 initialSpringVelocity:.28
+            [UIView animateWithDuration:.5 delay:.05 usingSpringWithDamping:.94 initialSpringVelocity:.12
                                 options:UIViewAnimationOptionBeginFromCurrentState|UIViewAnimationOptionAllowUserInteraction
                              animations:^{
-                snap.frame=[artwork convertRect:artwork.bounds toView:v];
+                snap.frame=[artwork convertRect:artwork.bounds toView:host];
                 snap.layer.cornerRadius=MIN(34.,MAX(28.,CGRectGetWidth(artwork.bounds)*.075));
             } completion:^(__unused BOOL f){
                 artwork.alpha=1;
                 [snap removeFromSuperview];
             }];
         }else{
-            artwork.transform=CGAffineTransformMakeScale(.9,.9);artwork.alpha=.5;
-            [UIView animateWithDuration:.5 delay:.05 usingSpringWithDamping:.82 initialSpringVelocity:.3 options:UIViewAnimationOptionAllowUserInteraction animations:^{artwork.transform=CGAffineTransformIdentity;artwork.alpha=1;}completion:nil];
+            artwork.transform=CGAffineTransformMakeScale(.95,.95);artwork.alpha=.6;
+            [UIView animateWithDuration:.5 delay:.05 usingSpringWithDamping:.92 initialSpringVelocity:.14 options:UIViewAnimationOptionAllowUserInteraction animations:^{artwork.transform=CGAffineTransformIdentity;artwork.alpha=1;}completion:nil];
         }
     }
 }
@@ -255,22 +269,30 @@ static UIView *YTMUFooterFindCast(UIView *root) {
     if(!PlayerV2()||UIAccessibilityIsReduceMotionEnabled())return;
     // A morph snapshot still parked here would be found as "artwork"
     // below (>=240 wide at full size) and animated instead of removed.
-    UIView *staleSnap=[self.view viewWithTag:7317];
+    UIView *host=self.view;
+    @try{
+        id parent=[self valueForKey:@"parentViewController"];
+        if(parent&&[parent respondsToSelector:@selector(view)]){
+            UIView *pv=[parent valueForKey:@"view"];
+            if([pv isKindOfClass:[UIView class]])host=pv;
+        }
+    }@catch(NSException*e){host=self.view;}
+    UIView *staleSnap=[host viewWithTag:7317];
     if(staleSnap)[staleSnap removeFromSuperview];
-    NSMutableArray *stack=[NSMutableArray arrayWithObject:self.view];
+    NSMutableArray *stack=[NSMutableArray arrayWithObject:host];
     UIView *artwork=nil;
     while(stack.count){UIView *u=stack.lastObject;[stack removeLastObject];if(u.tag!=7317&&u.tag!=7331&&u.tag!=7333&&[u isKindOfClass:UIImageView.class]&&((UIImageView*)u).image&&CGRectGetWidth(u.bounds)>=240){artwork=u;break;}[stack addObjectsFromArray:u.subviews];}
     if(artwork){
         // Whole-page collapse toward the mini bar dock (bottom-anchored),
         // mirroring Enter: the sheet shrinks down as the cover spring runs.
-        UIView *root=self.view;
+        UIView *root=host;
         CGPoint oldAnchor=root.layer.anchorPoint;
         CGPoint oldPos=root.layer.position;
         root.layer.anchorPoint=CGPointMake(.5,1);
         root.layer.position=CGPointMake(oldPos.x+(oldAnchor.x-.5)*CGRectGetWidth(root.bounds),
                                           oldPos.y+(oldAnchor.y-1)*CGRectGetHeight(root.bounds));
-        [UIView animateWithDuration:.45 delay:0 usingSpringWithDamping:.88 initialSpringVelocity:.2 options:UIViewAnimationOptionAllowUserInteraction animations:^{
-            root.transform=CGAffineTransformMakeScale(.94,.94);
+        [UIView animateWithDuration:.5 delay:0 usingSpringWithDamping:.92 initialSpringVelocity:.14 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+            root.transform=CGAffineTransformMakeScale(.96,.96);
             root.alpha=.7;
         }completion:^(__unused BOOL f){
             root.transform=CGAffineTransformIdentity;root.alpha=1;

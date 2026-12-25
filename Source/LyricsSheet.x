@@ -7347,14 +7347,29 @@ static void __attribute__((unused)) YTMUAttemptFallbackPresent(NSString *resolve
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 [snap removeFromSuperview];
             });
-            [UIView animateWithDuration:.5 delay:0 usingSpringWithDamping:.86 initialSpringVelocity:.25
-                                options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+            // Reference motion (screen recording): the big cover shrinks
+            // INTO the merged page's thumbnail beside the title while the
+            // page and its lyrics fade in -- not a full-screen snap wash
+            // (that read as a fast pop with a blank frame). The real
+            // thumbnail sits at (20, safeTop+10, 52, 52) in the merged
+            // layout, so the snapshot lands exactly on it and vanishes.
+            CGFloat snapSafeTop = 0;
+            if (@available(iOS 11.0, *)) snapSafeTop = lyricsVC.view.safeAreaInsets.top;
+            CGRect thumbRect = CGRectMake(20, snapSafeTop + 10, 52, 52);
+            if (lyricsVC.tableView) lyricsVC.tableView.alpha = 0;
+            // Timings from the reference implementation (Vitrine
+            // PlayerLyrics.x): lyrics fade in over 0.3s after a 0.12s
+            // delay, cover flight is a plain ease (no spring pop).
+            [UIView animateWithDuration:.45 delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                             animations:^{
+                snap.frame = thumbRect;
+                snap.layer.cornerRadius = 10;
+            } completion:^(__unused BOOL finished) { [snap removeFromSuperview]; }];
+            [UIView animateWithDuration:.3 delay:.12 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
                              animations:^{
                 lyricsVC.view.alpha = 1;
-                snap.frame = lyricsVC.view.bounds;
-                snap.layer.cornerRadius = 0;
-                snap.alpha = 0;
-            } completion:^(__unused BOOL finished) { [snap removeFromSuperview]; }];
+                if (lyricsVC.tableView) lyricsVC.tableView.alpha = 1;
+            } completion:nil];
         } else {
             lyricsVC.view.transform = CGAffineTransformMakeScale(.94, .94);
             [UIView animateWithDuration:.45 delay:0 usingSpringWithDamping:.86 initialSpringVelocity:.25
