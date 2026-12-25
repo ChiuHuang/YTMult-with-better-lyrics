@@ -302,6 +302,7 @@ reader needs.
   original.
 
 ## Architecture (what lives where)
+- `.agents/skills/` — vendored agent skills from Vitrine (liquid-glass, apple-hig, apple-design, animation-vocabulary, review-animations); the same five are also installed user-level in `~/.config/opencode/skills/`. Vitrine's phone-check/issue-repro/spotify-version-check/clean-room-describer were deliberately NOT adopted (bound to Vitrine's own tooling/license workflow).
 - `server/` package (Flask, port 20016; `proxy_server.py` is a thin shim that
   re-exports it, so `python proxy_server.py` still works). Modules: `app`
   (app/sock/shared state), `nodes` (ws mesh), `logging_util` (`LogTee` ->
