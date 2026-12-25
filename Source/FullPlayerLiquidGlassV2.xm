@@ -22,13 +22,7 @@ static char kSpectrumKey;
 static char kSpectrumLinkKey;
 static char kVolumeKey;
 static char kFieldArtKey;
-static char kOverlayKey;
-static char kOverlayArtKey;
-static char kOverlayLinkKey;
-static char kNativePlayKey;
-static char kNativeShuffleKey;
-static char kNativeRepeatKey;
-static char kOverlayStateKey;
+static char kFooterKey;
 static const void *kGlass = &kGlassKey;
 static const void *kAnimated = &kAnimatedKey;
 static const void *kField = &kFieldKey;
@@ -205,116 +199,47 @@ static UIImage *YTMUBlurredArtwork(UIImage *img){
     return soft?:img;
 }
 
-// ---------------------------------------------------------------------------
-// PORTRAIT PLAYER OVERLAY (non-lyrics state): our own Apple Music-style page
-// (big cover, title/artist, progress, five-key transport, system volume,
-// bottom row) laid over the native player, which stays alive underneath --
-// every control forwards to the native action/button instead of replacing
-// playback logic. The lyrics-open state is the merged page in LyricsSheet.x;
-// both states carry the same bottom stack by design.
-// ---------------------------------------------------------------------------
-static void YTMUOverlayInvoke(id obj, SEL sel) {
+// Footer glyph row (Vitrine PlayerFooter pattern): three bare glyphs on
+// the WATCH view (the dump-verified full-screen host: NPVC.view is only
+// the bottom strip, carousel/header are its siblings). Everything stays
+// the native control's action -- lyrics opens our merged page, cast
+// forwards to the header's own cast button, queue probes NPVC selectors.
+static void YTMUFooterInvoke(id obj, SEL sel) {
     if (!obj || !sel || ![obj respondsToSelector:sel]) return;
     ((void (*)(id, SEL))objc_msgSend)(obj, sel);
 }
-static BOOL YTMUOverlayLabelHas(UIView *v, NSString *needle) {
-    NSString *s = [NSString stringWithFormat:@"%@ %@ %@",
-        v.accessibilityLabel ?: @"", v.accessibilityIdentifier ?: @"",
-        [v respondsToSelector:@selector(titleLabel)] && [v isKindOfClass:[UIControl class]]
-            ? ((UIControl *)v).accessibilityLabel ?: @"" : @""].lowercaseString;
-    return [s containsString:needle.lowercaseString];
-}
-static NSArray<UIView *> *YTMUOverlayButtonsIn(UIView *root) {
-    NSMutableArray *out = [NSMutableArray array];
-    if (!root || root.tag == 7330) return out;
-    NSMutableArray *stack = [NSMutableArray arrayWithObject:root];
-    while (stack.count) {
-        UIView *u = stack.lastObject; [stack removeLastObject];
-        if (u.tag == 7330) continue;
-        if (IsButton(u) && CGRectGetWidth(u.bounds) >= 24 && CGRectGetHeight(u.bounds) >= 24) [out addObject:u];
-        [stack addObjectsFromArray:u.subviews];
-    }
-    return out;
-}
-static UIView *YTMUOverlayHeaderView(UIView *root) {
-    NSMutableArray *stack = [NSMutableArray arrayWithObject:root];
-    while (stack.count) {
-        UIView *u = stack.lastObject; [stack removeLastObject];
-        if (u.tag == 7330) continue;
-        if ([NSStringFromClass(u.class) containsString:@"PlayerHeader"]) return u;
-        [stack addObjectsFromArray:u.subviews];
-    }
-    return nil;
-}
-// kind: 1 shuffle, 2 repeat/loop, 3 cast, 4 save/add, 6 play, 7 chevron, 8 overflow
-static UIView *YTMUOverlayFindButton(UIView *root, int kind) {
-    if (kind == 7 || kind == 8) {
-        UIView *header = YTMUOverlayHeaderView(root);
-        if (!header) return nil;
-        NSArray<UIView *> *btns = YTMUOverlayButtonsIn(header);
-        if (!btns.count) return nil;
-        UIView *best = btns.firstObject;
-        for (UIView *b in btns) {
-            if (kind == 7 && b.center.x < best.center.x) best = b;
-            if (kind == 8 && b.center.x > best.center.x) best = b;
-        }
-        return best;
-    }
-    NSArray<UIView *> *btns = YTMUOverlayButtonsIn(root);
-    if (kind == 6) {
-        UIView *best = nil; CGFloat bestSize = -1;
-        for (UIView *b in btns) {
-            if (YTMUOverlayLabelHas(b, @"shuffle") || YTMUOverlayLabelHas(b, @"loop") ||
-                YTMUOverlayLabelHas(b, @"repeat")) continue;
-            CGFloat d = MIN(CGRectGetWidth(b.bounds), CGRectGetHeight(b.bounds));
-            if (d > bestSize || (d == bestSize && best && IsPlay(b) && !IsPlay(best))) { bestSize = d; best = b; }
-        }
-        if (best) return best;
-        for (UIView *b in btns) if (IsPlay(b)) return b;
-        return nil;
-    }
-    for (UIView *b in btns) {
-        BOOL hit = NO;
-        if (kind == 1) hit = YTMUOverlayLabelHas(b, @"shuffle") || YTMUOverlayLabelHas(b, @"隨機") || YTMUOverlayLabelHas(b, @"随机");
-        else if (kind == 2) hit = YTMUOverlayLabelHas(b, @"repeat") || YTMUOverlayLabelHas(b, @"loop") || YTMUOverlayLabelHas(b, @"重複") || YTMUOverlayLabelHas(b, @"重复") || YTMUOverlayLabelHas(b, @"循環") || YTMUOverlayLabelHas(b, @"循环");
-        else if (kind == 3) hit = YTMUOverlayLabelHas(b, @"cast") || YTMUOverlayLabelHas(b, @"投放");
-        else if (kind == 4) hit = YTMUOverlayLabelHas(b, @"save") || YTMUOverlayLabelHas(b, @"儲存") || YTMUOverlayLabelHas(b, @"保存") || YTMUOverlayLabelHas(b, @"library") || YTMUOverlayLabelHas(b, @"加入");
-        if (hit) return b;
-    }
-    return nil;
-}
-static void YTMUOverlaySendTap(UIView *b);
-static void YTMUOverlayPrevNext(id npvc, UIView *root, int kind) {
-    SEL sel = kind == 0 ? @selector(didTapPrevButton) : @selector(didTapNextButton);
-    if ([npvc respondsToSelector:sel]) { YTMUOverlayInvoke(npvc, sel); return; }
-    for (UIView *b in YTMUOverlayButtonsIn(root)) {
-        BOOL hit = kind == 0
-            ? (YTMUOverlayLabelHas(b, @"previous") || YTMUOverlayLabelHas(b, @"prev") || YTMUOverlayLabelHas(b, @"上一個") || YTMUOverlayLabelHas(b, @"上一个"))
-            : (YTMUOverlayLabelHas(b, @"next") || YTMUOverlayLabelHas(b, @"下一個") || YTMUOverlayLabelHas(b, @"下一个"));
-        if (hit) { YTMUOverlaySendTap(b); return; }
-    }
-}
-static void YTMUOverlaySendTap(UIView *b) {
-    if ([b isKindOfClass:[UIControl class]]) [(UIControl *)b sendActionsForControlEvents:UIControlEventTouchUpInside];
-}
-static UIButton *YTMUOverlayMakeButton(UIView *parent, id target, SEL act, NSString *sym, CGFloat fontPt, NSInteger tag) {
+static UIButton *YTMUFooterGlyph(UIView *parent, id target, SEL act, NSString *sym, NSInteger tag) {
     UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
     b.tag = tag;
     b.tintColor = [UIColor whiteColor];
     if (@available(iOS 13.0, *)) {
-        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithFont:[UIFont systemFontOfSize:fontPt weight:UIFontWeightSemibold]];
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithFont:[UIFont systemFontOfSize:20 weight:UIFontWeightSemibold]];
         UIImage *img = [[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
         if (img) [b setImage:img forState:UIControlStateNormal];
     }
     if (!b.imageView.image) {
         [b setTitle:sym forState:UIControlStateNormal];
         [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        b.titleLabel.font = [UIFont systemFontOfSize:fontPt];
+        b.titleLabel.font = [UIFont systemFontOfSize:16];
     }
-    b.accessibilityLabel = sym;
     [b addTarget:target action:act forControlEvents:UIControlEventTouchUpInside];
     [parent addSubview:b];
     return b;
+}
+static UIView *YTMUFooterFindCast(UIView *root) {
+    if (!root) return nil;
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:root];
+    NSInteger visits = 0;
+    while (stack.count && visits++ < 6000) {
+        UIView *u = stack.lastObject; [stack removeLastObject];
+        if (u.tag >= 7361 && u.tag <= 7363) continue;
+        if (IsButton(u) && CGRectGetWidth(u.bounds) >= 24) {
+            NSString *s = [NSString stringWithFormat:@"%@ %@", u.accessibilityLabel ?: @"", u.accessibilityIdentifier ?: @""].lowercaseString;
+            if ([s containsString:@"cast"] || [s containsString:@"投放"]) return u;
+        }
+        [stack addObjectsFromArray:u.subviews];
+    }
+    return nil;
 }
 
 // YTMNowPlayingViewController's interface arrives via LyricsShared.h's stub
@@ -405,227 +330,82 @@ static UIButton *YTMUOverlayMakeButton(UIView *parent, id target, SEL act, NSStr
     }
     strip.frame = CGRectMake(16, CGRectGetHeight(field.bounds) - 76, CGRectGetWidth(field.bounds) - 32, 56);
     strip.hidden = !art;
-    // --- Portrait player overlay (non-lyrics state): build once, frame
-    // every pass. Portrait music page only; video mode and landscape keep
-    // the native-styled glass layout above untouched.
+    // Vitrine-style in-place restyle (dump-verified hierarchy: NPVC.view
+    // is the bottom strip; carousel/header/tab pages are siblings under
+    // YTMWatchView). Native controls stay native -- we only declutter
+    // and add the footer glyph row on the watch view.
     {
-        CGFloat oW = CGRectGetWidth(self.view.bounds), oH = CGRectGetHeight(self.view.bounds);
-        BOOL portraitF = oW <= oH;
-        // Positive music-mode evidence instead of "no video surface":
-        // the VideoOverlay container exists (sized) in the MUSIC
-        // hierarchy too, so the negative check stayed true forever and
-        // the overlay never appeared (Builds 517-524 screenshots).
-        // The visible artwork carousel cell only exists on the music
-        // page; video mode replaces it with the video surface.
+        UIView *host = nil;
+        @try {
+            id parent = [self valueForKey:@"parentViewController"];
+            if (parent && [parent respondsToSelector:@selector(view)]) host = [parent valueForKey:@"view"];
+        } @catch (NSException *e) { host = nil; }
+        if (!host) host = self.view;
+        CGFloat hW = CGRectGetWidth(host.bounds), hH = CGRectGetHeight(host.bounds);
+        BOOL portraitF = hW <= hH;
+        // Hide the tab pages (the peek sheet under the controls).
+        @try {
+            id parent = [self valueForKey:@"parentViewController"];
+            if (parent && [parent respondsToSelector:@selector(childViewControllers)]) {
+                for (UIViewController *child in [parent valueForKey:@"childViewControllers"]) {
+                    if ([NSStringFromClass(child.class) containsString:@"PlayerTab"] && child.isViewLoaded && child.view) {
+                        child.view.hidden = YES;
+                    }
+                }
+            }
+        } @catch (NSException *e) { }
+        // Hide the native action chip row (like/dislike/lyrics/comments/
+        // save): the footer glyph row below replaces its lyrics/queue
+        // jobs, and the Apple Music page has no chip row.
+        {
+            NSMutableArray *astack = [NSMutableArray arrayWithObject:self.view];
+            NSInteger avisits = 0;
+            while (astack.count && avisits++ < 4000) {
+                UIView *u = astack.lastObject; [astack removeLastObject];
+                if ([NSStringFromClass(u.class) containsString:@"ActionRow"]) { u.hidden = YES; continue; }
+                [astack addObjectsFromArray:u.subviews];
+            }
+        }
+        // Music page = visible carousel at cover size somewhere on the
+        // watch view (video mode replaces it with the video surface).
         BOOL musicMode = NO;
         if (portraitF) {
-            // DFS like every other walk in this file (the BFS level cap
-            // missed the cells on device). Any visible Carousel view at
-            // cover size, or a big visible artwork image outside our own
-            // overlay/field, counts as the music page. The field image
-            // (tag 7319) is excluded: it exists in video mode too.
-            NSMutableArray *stack = [NSMutableArray arrayWithObject:self.view];
-            NSInteger visits = 0;
-            while (!musicMode && stack.count && visits++ < 6000) {
-                UIView *u = stack.lastObject; [stack removeLastObject];
-                if (u.tag == 7330) continue;
-                if (!u.hidden && u.alpha > .05) {
-                    NSString *cn = NSStringFromClass(u.class);
-                    CGFloat bw = CGRectGetWidth(u.bounds), bh = CGRectGetHeight(u.bounds);
-                    if (bw >= 200 && bh >= 200 &&
-                        ([cn containsString:@"Carousel"] ||
-                         (u.tag != 7319 && [u isKindOfClass:UIImageView.class] && ((UIImageView *)u).image))) {
-                        musicMode = YES; break;
-                    }
-                }
-                [stack addObjectsFromArray:u.subviews];
+            NSMutableArray *mstack = [NSMutableArray arrayWithObject:host];
+            NSInteger mvisits = 0;
+            while (!musicMode && mstack.count && mvisits++ < 6000) {
+                UIView *u = mstack.lastObject; [mstack removeLastObject];
+                if (u.tag >= 7361 && u.tag <= 7363) continue;
+                if (!u.hidden && u.alpha > .05 && CGRectGetWidth(u.bounds) >= 200 && CGRectGetHeight(u.bounds) >= 200 &&
+                    [NSStringFromClass(u.class) containsString:@"Carousel"]) musicMode = YES;
+                [mstack addObjectsFromArray:u.subviews];
             }
         }
-        UIView *ov = objc_getAssociatedObject(self.view, &kOverlayKey);
-        // Transition-only diagnostics (never per-pass): if the overlay
-        // still does not appear on device, one log line says why.
-        {
-            NSInteger wantState = !portraitF ? 2 : (musicMode ? 1 : 3);
-            NSInteger wasState = [objc_getAssociatedObject(self.view, &kOverlayStateKey) integerValue];
-            if (wantState != wasState) {
-                objc_setAssociatedObject(self.view, &kOverlayStateKey, @(wantState), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                sendDebugLog(wantState == 1 ? @"[MUSIC] player overlay ON" :
-                             wantState == 2 ? @"[MUSIC] player overlay OFF (not portrait)" :
-                                            @"[MUSIC] player overlay OFF (no music carousel)");
-            }
-        }
+        UIView *footer = objc_getAssociatedObject(host, &kFooterKey);
         if (!portraitF || !musicMode) {
-            if (ov) ov.hidden = YES;
+            if (footer) footer.hidden = YES;
         } else {
-            if (!ov) {
-                ov = [[UIView alloc] init];
-                ov.tag = 7330;
-                ov.backgroundColor = UIColor.clearColor;
-                UIImageView *bg = [[UIImageView alloc] init];
-                bg.tag = 7331; bg.contentMode = UIViewContentModeScaleAspectFill; bg.clipsToBounds = YES; bg.userInteractionEnabled = NO;
-                [ov addSubview:bg];
-                CAGradientLayer *grad = [CAGradientLayer layer];
-                grad.name = @"ytmuOverlayGradient";
-                grad.colors = @[(id)[UIColor colorWithWhite:0 alpha:.42].CGColor, (id)[UIColor colorWithWhite:0 alpha:.80].CGColor];
-                grad.locations = @[@0, @1];
-                [ov.layer addSublayer:grad];
-                UIImageView *cov = [[UIImageView alloc] init];
-                cov.tag = 7333; cov.contentMode = UIViewContentModeScaleAspectFill; cov.clipsToBounds = YES; cov.userInteractionEnabled = NO;
-                [ov addSubview:cov];
-                UILabel *ttl = [[UILabel alloc] init]; ttl.tag = 7334; ttl.font = [UIFont boldSystemFontOfSize:20]; ttl.textColor = UIColor.whiteColor; ttl.lineBreakMode = NSLineBreakByTruncatingTail; [ov addSubview:ttl];
-                UILabel *art2 = [[UILabel alloc] init]; art2.tag = 7335; art2.font = [UIFont systemFontOfSize:15]; art2.textColor = [UIColor colorWithWhite:1 alpha:.72]; art2.lineBreakMode = NSLineBreakByTruncatingTail; [ov addSubview:art2];
-                UILabel *el = [[UILabel alloc] init]; el.tag = 7336; el.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightRegular]; el.textColor = [UIColor colorWithWhite:1 alpha:.72]; el.text = @"0:00"; [ov addSubview:el];
-                UILabel *tot = [[UILabel alloc] init]; tot.tag = 7337; tot.font = el.font; tot.textColor = el.textColor; tot.textAlignment = NSTextAlignmentRight; tot.text = @"0:00"; [ov addSubview:tot];
-                UIView *hit = [[UIView alloc] init]; hit.tag = 7338; hit.backgroundColor = UIColor.clearColor;
-                UIView *track = [[UIView alloc] init]; track.tag = 7339; track.backgroundColor = [UIColor colorWithWhite:1 alpha:.25]; track.layer.cornerRadius = 1.5; track.layer.masksToBounds = YES; track.userInteractionEnabled = NO;
-                UIView *fill = [[UIView alloc] init]; fill.tag = 7340; fill.backgroundColor = [UIColor colorWithWhite:1 alpha:.95]; fill.layer.cornerRadius = 1.5; fill.layer.masksToBounds = YES; fill.userInteractionEnabled = NO;
-                [track addSubview:fill];
-                UIView *knob = [[UIView alloc] init]; knob.tag = 7341; knob.backgroundColor = UIColor.whiteColor; knob.layer.cornerRadius = 6; knob.layer.masksToBounds = YES;
-                knob.layer.shadowColor = UIColor.blackColor.CGColor; knob.layer.shadowOpacity = .25; knob.layer.shadowRadius = 3; knob.layer.shadowOffset = CGSizeMake(0, 1);
-                knob.userInteractionEnabled = NO;
-                [hit addSubview:track]; [hit addSubview:knob];
-                UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(ytmu_overlayScrub:)];
-                [hit addGestureRecognizer:pan];
-                UITapGestureRecognizer *tapg = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(ytmu_overlayScrub:)];
-                [hit addGestureRecognizer:tapg];
-                [ov addSubview:hit];
-                YTMUOverlayMakeButton(ov, self, @selector(ytmu_overlayChevron:), @"chevron.down", 20, 7348);
-                YTMUOverlayMakeButton(ov, self, @selector(ytmu_overlayOverflow:), @"ellipsis", 20, 7349);
-                YTMUOverlayMakeButton(ov, self, @selector(ytmu_overlayShuffle:), @"shuffle", 18, 7345);
-                YTMUOverlayMakeButton(ov, self, @selector(ytmu_overlayPrev:), @"backward.fill", 22, 7343);
-                UIButton *playB = YTMUOverlayMakeButton(ov, self, @selector(ytmu_overlayPlay:), @"pause.fill", 26, 7342);
-                playB.backgroundColor = UIColor.whiteColor; playB.tintColor = UIColor.blackColor;
-                YTMUOverlayMakeButton(ov, self, @selector(ytmu_overlayNext:), @"forward.fill", 22, 7344);
-                YTMUOverlayMakeButton(ov, self, @selector(ytmu_overlayRepeat:), @"repeat", 18, 7346);
-                YTMUOverlayMakeButton(ov, self, @selector(ytmu_overlayPlus:), @"plus", 20, 7350);
-                YTMUOverlayMakeButton(ov, self, @selector(ytmu_overlayLyrics:), @"quote.bubble", 20, 7351);
-                YTMUOverlayMakeButton(ov, self, @selector(ytmu_overlayCast:), @"airplayvideo", 20, 7352);
-                YTMUOverlayMakeButton(ov, self, @selector(ytmu_overlayQueue:), @"list.bullet", 20, 7353);
-                MPVolumeView *vol = [[MPVolumeView alloc] init];
-                vol.tag = 7347; vol.showsVolumeSlider = YES; vol.showsRouteButton = NO;
-                for (UIView *sv in vol.subviews) {
-                    if ([sv isKindOfClass:[UISlider class]]) {
-                        UISlider *sl = (UISlider *)sv;
-                        sl.minimumTrackTintColor = [UIColor colorWithWhite:1 alpha:.85];
-                        sl.maximumTrackTintColor = [UIColor colorWithWhite:1 alpha:.35];
-                        sl.thumbTintColor = UIColor.whiteColor;
-                    }
-                }
-                [ov addSubview:vol];
-                objc_setAssociatedObject(self.view, &kOverlayKey, ov, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                [self.view addSubview:ov];
-                CADisplayLink *olink = [CADisplayLink displayLinkWithTarget:self selector:@selector(ytmu_overlayTick:)];
-                [olink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
-                objc_setAssociatedObject(self.view, &kOverlayLinkKey, olink, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (!footer) {
+                footer = [[UIView alloc] init];
+                footer.tag = 7360;
+                footer.backgroundColor = UIColor.clearColor;
+                YTMUFooterGlyph(footer, self, @selector(ytmu_footerLyrics:), @"quote.bubble", 7361);
+                YTMUFooterGlyph(footer, self, @selector(ytmu_footerCast:), @"airplayvideo", 7362);
+                YTMUFooterGlyph(footer, self, @selector(ytmu_footerQueue:), @"list.bullet", 7363);
+                objc_setAssociatedObject(host, &kFooterKey, footer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [host addSubview:footer];
             }
-            CGFloat safeTop = 0, safeBottom = 0;
+            CGFloat safeBottom = 0;
             if (@available(iOS 11.0, *)) {
-                safeTop = self.view.safeAreaInsets.top; safeBottom = self.view.safeAreaInsets.bottom;
-                if (safeTop == 0 && self.view.window) safeTop = self.view.window.safeAreaInsets.top;
-                if (safeBottom == 0 && self.view.window) safeBottom = self.view.window.safeAreaInsets.bottom;
+                safeBottom = host.safeAreaInsets.bottom;
+                if (safeBottom == 0 && host.window) safeBottom = host.window.safeAreaInsets.bottom;
             }
-            CGFloat margin = 20;
-            ov.frame = self.view.bounds;
-            ov.hidden = NO;
-            UIView *bgv = [ov viewWithTag:7331]; if (bgv) bgv.frame = ov.bounds;
-            for (CALayer *layer in ov.layer.sublayers) { if ([layer.name isEqualToString:@"ytmuOverlayGradient"]) layer.frame = ov.bounds; }
-            UIView *chev = [ov viewWithTag:7348]; if (chev) chev.frame = CGRectMake(margin, safeTop + 4, 36, 36);
-            UIView *ovf = [ov viewWithTag:7349]; if (ovf) ovf.frame = CGRectMake(oW - margin - 36, safeTop + 4, 36, 36);
-            CGFloat botRowH = 44;
-            CGFloat bottomRowY = oH - safeBottom - botRowH - 6;
-            CGFloat volY = bottomRowY - 8 - 30;
-            CGFloat transY = volY - 14 - 64;
-            CGFloat progHitY = transY - 10 - 26;
-            CGFloat timesY = progHitY - 16;
-            CGFloat artistY = timesY - 8 - 16;
-            CGFloat titleY = artistY - 26;
-            CGFloat coverBottom = titleY - 14;
-            CGFloat coverSide = MIN(oW - margin * 2, coverBottom - (safeTop + 48));
-            if (coverSide < 120) coverSide = 120;
-            CGFloat coverY = coverBottom - coverSide;
-            UIView *cov = [ov viewWithTag:7333];
-            if (cov) {
-                cov.frame = CGRectMake(margin, coverY, coverSide, coverSide);
-                cov.layer.cornerRadius = MIN(34., MAX(24., coverSide * .07));
-                cov.layer.cornerCurve = kCACornerCurveContinuous;
-                cov.layer.masksToBounds = YES;
-                cov.layer.shadowColor = UIColor.blackColor.CGColor; cov.layer.shadowOpacity = .30; cov.layer.shadowRadius = 18; cov.layer.shadowOffset = CGSizeMake(0, 8);
-            }
-            UILabel *ttl2 = (UILabel *)[ov viewWithTag:7334];
-            UILabel *art3 = (UILabel *)[ov viewWithTag:7335];
-            if (ttl2) ttl2.frame = CGRectMake(margin, titleY, MAX(0., oW - margin * 2 - 44), 22);
-            if (art3) art3.frame = CGRectMake(margin, artistY, MAX(0., oW - margin * 2 - 44), 16);
-            UIView *plusB = [ov viewWithTag:7350]; if (plusB) plusB.frame = CGRectMake(oW - margin - 36, titleY - 2, 36, 36);
-            UILabel *el2 = (UILabel *)[ov viewWithTag:7336]; if (el2) el2.frame = CGRectMake(margin, timesY, 60, 12);
-            UILabel *tot2 = (UILabel *)[ov viewWithTag:7337]; if (tot2) tot2.frame = CGRectMake(oW - margin - 60, timesY, 60, 12);
-            UIView *hit2 = [ov viewWithTag:7338];
-            if (hit2) {
-                hit2.frame = CGRectMake(margin, progHitY, oW - margin * 2, 26);
-                UIView *trk = [hit2 viewWithTag:7339]; if (trk) trk.frame = CGRectMake(0, 11.5, oW - margin * 2, 3);
-            }
-            UIView *shuf = [ov viewWithTag:7345], *prevB = [ov viewWithTag:7343], *playB2 = [ov viewWithTag:7342], *nextB = [ov viewWithTag:7344], *repB = [ov viewWithTag:7346];
-            CGFloat sumW = 40 + 48 + 64 + 48 + 40;
-            CGFloat tsp = MIN(30., MAX(10., (oW - sumW) / 4.0));
-            CGFloat tx = (oW - (sumW + tsp * 4)) / 2.0;
-            if (shuf) { shuf.frame = CGRectMake(tx, transY + 12, 40, 40); tx += 40 + tsp; }
-            if (prevB) { prevB.frame = CGRectMake(tx, transY + 8, 48, 48); tx += 48 + tsp; }
-            if (playB2) { playB2.frame = CGRectMake(tx, transY, 64, 64); playB2.layer.cornerRadius = 32; playB2.layer.cornerCurve = kCACornerCurveContinuous; playB2.layer.masksToBounds = YES; tx += 64 + tsp; }
-            if (nextB) { nextB.frame = CGRectMake(tx, transY + 8, 48, 48); tx += 48 + tsp; }
-            if (repB) { repB.frame = CGRectMake(tx, transY + 12, 40, 40); }
-            UIView *volv = [ov viewWithTag:7347]; if (volv) volv.frame = CGRectMake(margin, volY, oW - margin * 2, 30);
-            UIView *lyrB = [ov viewWithTag:7351]; if (lyrB) lyrB.frame = CGRectMake(margin, bottomRowY, 44, 44);
-            UIView *castB = [ov viewWithTag:7352]; if (castB) castB.frame = CGRectMake(oW / 2.0 - 22, bottomRowY, 44, 44);
-            UIView *queueB = [ov viewWithTag:7353]; if (queueB) queueB.frame = CGRectMake(oW - margin - 44, bottomRowY, 44, 44);
-            if (castB) castB.hidden = !YTMUOverlayFindButton(self.view, 3);
-            if (plusB) plusB.hidden = !YTMUOverlayFindButton(self.view, 4);
-            UIImage *oArt = YTMULGCurrentArtwork();
-            if (!oArt) {
-                NSMutableArray *astack = [NSMutableArray arrayWithObject:self.view];
-                while (astack.count && !oArt) {
-                    UIView *u = astack.lastObject; [astack removeLastObject];
-                    if (u.tag == 7330) continue;
-                    if ([u isKindOfClass:UIImageView.class] && ((UIImageView *)u).image && CGRectGetWidth(u.bounds) >= 240) oArt = ((UIImageView *)u).image;
-                    [astack addObjectsFromArray:u.subviews];
-                }
-            }
-            if (oArt && cov) {
-                UIImage *stored = objc_getAssociatedObject(cov, &kOverlayArtKey);
-                if (stored != oArt) {
-                    objc_setAssociatedObject(cov, &kOverlayArtKey, oArt, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    ((UIImageView *)cov).image = oArt;
-                    if (bgv && [bgv isKindOfClass:UIImageView.class]) ((UIImageView *)bgv).image = YTMUBlurredArtwork(oArt);
-                }
-            }
-            NSString *oTitle = YTMUCurrentNowPlayingTitle();
-            NSString *oArtist = YTMUCurrentNowPlayingArtist();
-            if (!oTitle.length || !oArtist.length) {
-                @try {
-                    YTPlayerViewController *pl = g_activePlayer;
-                    if (pl && [pl respondsToSelector:@selector(playerResponse)]) {
-                        YTPlayerResponse *resp = pl.playerResponse;
-                        if (resp && [resp respondsToSelector:@selector(playerData)]) {
-                            YTIPlayerResponse *data = resp.playerData;
-                            if (data && [data respondsToSelector:@selector(videoDetails)]) {
-                                YTIVideoDetails *det = data.videoDetails;
-                                if (det) {
-                                    if (!oTitle.length && [det respondsToSelector:@selector(title)]) {
-                                        NSString *raw = det.title;
-                                        if (raw.length) oTitle = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-                                    }
-                                    if (!oArtist.length && [det respondsToSelector:@selector(author)]) {
-                                        NSString *raw = det.author;
-                                        if (raw.length) oArtist = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } @catch (NSException *e) { }
-            }
-            if (oTitle.length && [oTitle isEqualToString:oArtist]) oArtist = nil;
-            if (ttl2 && oTitle.length && ![ttl2.text isEqualToString:oTitle]) ttl2.text = oTitle;
-            if (art3 && oArtist.length && ![art3.text isEqualToString:oArtist]) art3.text = oArtist;
-            [self.view bringSubviewToFront:ov];
+            CGFloat fy = hH - safeBottom - 50;
+            footer.frame = CGRectMake(0, fy, hW, 44);
+            footer.hidden = NO;
+            UIView *lb = [footer viewWithTag:7361]; if (lb) lb.frame = CGRectMake(20, 0, 44, 44);
+            UIView *cb = [footer viewWithTag:7362]; if (cb) { cb.frame = CGRectMake(hW / 2.0 - 22, 0, 44, 44); cb.hidden = !YTMUFooterFindCast(host); }
+            UIView *qb = [footer viewWithTag:7363]; if (qb) qb.frame = CGRectMake(hW - 64, 0, 44, 44);
+            [host bringSubviewToFront:footer];
         }
     }
 }
@@ -652,130 +432,27 @@ static UIButton *YTMUOverlayMakeButton(UIView *parent, id target, SEL act, NSStr
     [CATransaction commit];
 }
 %new
-- (void)ytmu_overlayTick:(CADisplayLink *)link {
-    (void)link;
-    UIView *ov = objc_getAssociatedObject(self.view, &kOverlayKey);
-    if (!ov || ov.hidden || !ov.window) return;
-    double cur = 0, total = 0;
-    if (g_activePlayer && [g_activePlayer respondsToSelector:@selector(currentVideoMediaTime)]) cur = [g_activePlayer currentVideoMediaTime];
-    if (g_activePlayer && [g_activePlayer respondsToSelector:@selector(currentVideoTotalMediaTime)]) total = [g_activePlayer currentVideoTotalMediaTime];
-    UIView *hit = [ov viewWithTag:7338];
-    UIView *fill = hit ? [hit viewWithTag:7340] : nil;
-    UIView *knob = hit ? [hit viewWithTag:7341] : nil;
-    UILabel *el = (UILabel *)[ov viewWithTag:7336];
-    UILabel *tot = (UILabel *)[ov viewWithTag:7337];
-    if (hit && fill) {
-        BOOL scrubbing = NO;
-        for (UIGestureRecognizer *gr in hit.gestureRecognizers) {
-            if ([gr isKindOfClass:[UIPanGestureRecognizer class]] &&
-                (gr.state == UIGestureRecognizerStateBegan || gr.state == UIGestureRecognizerStateChanged)) scrubbing = YES;
-        }
-        CGFloat trackW = CGRectGetWidth(hit.bounds);
-        CGFloat ratio = total > 0 ? MIN(1., MAX(0., (CGFloat)(cur / total))) : 0;
-        if (!scrubbing) {
-            CGFloat fw = floor(trackW * ratio);
-            if (fabs(CGRectGetWidth(fill.frame) - fw) >= .25) {
-                [CATransaction begin]; [CATransaction setDisableActions:YES];
-                fill.frame = CGRectMake(0, 0, fw, 3);
-                [CATransaction commit];
-            }
-            if (knob) knob.center = CGPointMake(MIN(trackW, MAX(0., trackW * ratio)), CGRectGetHeight(hit.bounds) / 2.0);
-        }
-    }
-    if (el) {
-        int secs = (int)lround(MAX(0., cur));
-        NSString *s = [NSString stringWithFormat:@"%d:%02d", secs / 60, secs % 60];
-        if (![el.text isEqualToString:s]) el.text = s;
-    }
-    if (tot) {
-        int secs = (int)lround(MAX(0., total));
-        NSString *s = [NSString stringWithFormat:@"%d:%02d", secs / 60, secs % 60];
-        if (![tot.text isEqualToString:s]) tot.text = s;
-    }
-    UIView *np = objc_getAssociatedObject(ov, &kNativePlayKey);
-    if (!np || !np.superview) {
-        np = YTMUOverlayFindButton(self.view, 6);
-        if (np) objc_setAssociatedObject(ov, &kNativePlayKey, np, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    UIButton *playB = (UIButton *)[ov viewWithTag:7342];
-    if (np && playB) {
-        if (@available(iOS 13.0, *)) {
-            BOOL playing = YTMUOverlayLabelHas(np, @"pause") || YTMUOverlayLabelHas(np, @"暫停") || YTMUOverlayLabelHas(np, @"暂停");
-            NSString *sym = playing ? @"pause.fill" : @"play.fill";
-            NSString *storedSym = objc_getAssociatedObject(playB, &kGlyphKey);
-            if (![storedSym isEqualToString:sym]) {
-                objc_setAssociatedObject(playB, &kGlyphKey, sym, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithFont:[UIFont systemFontOfSize:26 weight:UIFontWeightSemibold]];
-                UIImage *img = [[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-                if (img) [playB setImage:img forState:UIControlStateNormal];
-            }
-        }
-    }
-    struct { int kind; NSInteger tag; const void *key; } modes[2] = {
-        {1, 7345, &kNativeShuffleKey}, {2, 7346, &kNativeRepeatKey}
-    };
-    for (int i = 0; i < 2; i++) {
-        UIButton *b = (UIButton *)[ov viewWithTag:modes[i].tag];
-        if (!b) continue;
-        UIView *nb = objc_getAssociatedObject(ov, modes[i].key);
-        if (!nb || !nb.superview) {
-            nb = YTMUOverlayFindButton(self.view, modes[i].kind);
-            if (nb) objc_setAssociatedObject(ov, modes[i].key, nb, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        BOOL on = nb && (nb.accessibilityTraits & UIAccessibilityTraitSelected) != 0;
-        b.tintColor = on ? UIColor.whiteColor : [UIColor colorWithWhite:1 alpha:.55];
-    }
+- (void)ytmu_footerLyrics:(UIButton *)s {
+    (void)s;
+    openLyricsFromViewController(self);
 }
 %new
-- (void)ytmu_overlayScrub:(UIGestureRecognizer *)gr {
-    UIView *hit = gr.view;
-    if (!hit) return;
-    CGFloat w = CGRectGetWidth(hit.bounds);
-    if (w <= 0) return;
-    CGPoint p = [gr locationInView:hit];
-    CGFloat ratio = MIN(1., MAX(0., p.x / w));
-    UIView *fill = [hit viewWithTag:7340];
-    UIView *knob = [hit viewWithTag:7341];
-    if (fill) fill.frame = CGRectMake(0, 0, floor(w * ratio), 3);
-    if (knob) knob.center = CGPointMake(w * ratio, CGRectGetHeight(hit.bounds) / 2.0);
-    if (gr.state == UIGestureRecognizerStateEnded) {
-        double total = 0;
-        if (g_activePlayer && [g_activePlayer respondsToSelector:@selector(currentVideoTotalMediaTime)]) total = [g_activePlayer currentVideoTotalMediaTime];
-        if (total > 0 && g_activePlayer && [g_activePlayer respondsToSelector:@selector(seekToTime:)]) {
-            ((void (*)(id, SEL, CGFloat))objc_msgSend)(g_activePlayer, @selector(seekToTime:), (CGFloat)(ratio * total));
-        }
-    }
+- (void)ytmu_footerCast:(UIButton *)s {
+    (void)s;
+    UIView *host = nil;
+    @try {
+        id parent = [self valueForKey:@"parentViewController"];
+        if (parent && [parent respondsToSelector:@selector(view)]) host = [parent valueForKey:@"view"];
+    } @catch (NSException *e) { host = nil; }
+    UIView *cast = YTMUFooterFindCast(host ?: self.view);
+    if ([cast isKindOfClass:[UIControl class]]) [(UIControl *)cast sendActionsForControlEvents:UIControlEventTouchUpInside];
 }
 %new
-- (void)ytmu_overlayPlay:(UIButton *)sender {
-    (void)sender;
-    if ([self respondsToSelector:@selector(didTapPlayPauseButton)]) {
-        YTMUOverlayInvoke(self, @selector(didTapPlayPauseButton));
-        return;
-    }
-    if (g_activePlayer && [g_activePlayer respondsToSelector:@selector(togglePlayPause)]) {
-        YTMUOverlayInvoke(g_activePlayer, @selector(togglePlayPause));
-        return;
-    }
-    UIView *np = YTMUOverlayFindButton(self.view, 6);
-    BOOL playing = np && (YTMUOverlayLabelHas(np, @"pause") || YTMUOverlayLabelHas(np, @"暫停"));
-    if (g_activePlayer) YTMUOverlayInvoke(g_activePlayer, playing ? @selector(pause) : @selector(play));
-}
-%new - (void)ytmu_overlayPrev:(UIButton *)s { (void)s; YTMUOverlayPrevNext(self, self.view, 0); }
-%new - (void)ytmu_overlayNext:(UIButton *)s { (void)s; YTMUOverlayPrevNext(self, self.view, 1); }
-%new - (void)ytmu_overlayShuffle:(UIButton *)s { (void)s; YTMUOverlaySendTap(YTMUOverlayFindButton(self.view, 1)); }
-%new - (void)ytmu_overlayRepeat:(UIButton *)s { (void)s; YTMUOverlaySendTap(YTMUOverlayFindButton(self.view, 2)); }
-%new - (void)ytmu_overlayChevron:(UIButton *)s { (void)s; YTMUOverlaySendTap(YTMUOverlayFindButton(self.view, 7)); }
-%new - (void)ytmu_overlayOverflow:(UIButton *)s { (void)s; YTMUOverlaySendTap(YTMUOverlayFindButton(self.view, 8)); }
-%new - (void)ytmu_overlayPlus:(UIButton *)s { (void)s; YTMUOverlaySendTap(YTMUOverlayFindButton(self.view, 4)); }
-%new - (void)ytmu_overlayCast:(UIButton *)s { (void)s; YTMUOverlaySendTap(YTMUOverlayFindButton(self.view, 3)); }
-%new - (void)ytmu_overlayLyrics:(UIButton *)s { (void)s; openLyricsFromViewController(self); }
-%new
-- (void)ytmu_overlayQueue:(UIButton *)s {
+- (void)ytmu_footerQueue:(UIButton *)s {
     (void)s;
     for (NSString *name in @[@"didTapQueueButton", @"showQueue", @"openQueue", @"presentQueue"]) {
         SEL sel = NSSelectorFromString(name);
-        if ([self respondsToSelector:sel]) { YTMUOverlayInvoke(self, sel); return; }
+        if ([self respondsToSelector:sel]) { YTMUFooterInvoke(self, sel); return; }
     }
 }
 %end
@@ -1012,10 +689,19 @@ static UIButton *YTMUOverlayMakeButton(UIView *parent, id target, SEL act, NSStr
     for (UIView *v in btns) {
         BOOL play = playBtn ? (v == playBtn) : IsPlay(v);
         CGFloat d = MIN(CGRectGetWidth(v.bounds), CGRectGetHeight(v.bounds));
-        ApplyGlass(v, v.bounds, d / 2, play ? .58 : .26);
+        // Bare glyphs except play (Vitrine PlayerControls): the glass
+        // circle stays only on play/pause; prev/next/shuffle/repeat are
+        // plain glyphs over the field, their own buttons and actions.
         UIVisualEffectView *g = objc_getAssociatedObject(v, kGlass);
-        g.contentView.backgroundColor = play ? YTMUSongAccent(.26) : UIColor.clearColor;
-        if (play) g.layer.borderColor = YTMUSongAccent(.56).CGColor;
+        if (play) {
+            ApplyGlass(v, v.bounds, d / 2, .58);
+            g = objc_getAssociatedObject(v, kGlass);
+            g.contentView.backgroundColor = YTMUSongAccent(.26);
+            g.layer.borderColor = YTMUSongAccent(.56).CGColor;
+        } else {
+            if (g) g.hidden = YES;
+            v.backgroundColor = UIColor.clearColor;
+        }
         v.tintColor = ink;
         ApplyDrop(v, play ? .30 : .10, play ? 15 : 5, play ? 6 : 2);
         // Vitrine-style glyphs: one consistent SF Symbol set drawn over YT's

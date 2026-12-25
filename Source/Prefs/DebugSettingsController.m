@@ -232,7 +232,7 @@ static NSString *YTMUDebugTrimmed(NSString *text, NSUInteger maxChars) {
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 6;
     if (section == 1) return 3;
-    if (section == 2) return YTMUSingUnlocked() ? 7 : 5;
+    if (section == 2) return YTMUSingUnlocked() ? 8 : 6;
     if (section == 3) return 5;
     return 0;
 }
@@ -356,6 +356,11 @@ static NSString *YTMUDebugTrimmed(NSString *text, NSUInteger maxChars) {
             if (self.tapticABPhase == 1) cell.detailTextLabel.text = LOC(@"DEBUG_TAPTIC_AB_A");
             if (self.tapticABPhase == 2) cell.detailTextLabel.text = LOC(@"DEBUG_TAPTIC_AB_B");
         }
+    } else if (row == (YTMUSingUnlocked() ? 7 : 5)) {
+        cell.textLabel.text = LOC(@"DEBUG_FLEX");
+        cell.imageView.image = [UIImage systemImageNamed:@"magnifyingglass"];
+        cell.detailTextLabel.text = LOC(@"DEBUG_FLEX_DESC");
+        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     } else if (row >= 5) {
         cell.textLabel.text = row == 4 ? LOC(@"DEBUG_SING_PLAY") : LOC(@"DEBUG_SING_EXPORT");
         cell.imageView.image = [UIImage systemImageNamed:row == 4 ? @"play.circle" : @"square.and.arrow.down"];
@@ -389,6 +394,7 @@ static NSString *YTMUDebugTrimmed(NSString *text, NSUInteger maxChars) {
         return;
     }
     if (indexPath.section != 2) return;
+    if (indexPath.row == (YTMUSingUnlocked() ? 7 : 5)) { YTMUDebugShowFLEX(); return; }
     if (indexPath.row == (YTMUSingUnlocked() ? 6 : 4)) { [self ytmu_testTapticAB]; return; }
     if (indexPath.row == 4) { YTMUSingDebugPlay(); return; }
     if (indexPath.row == 5) { [self ytmu_exportInstrumental]; return; }

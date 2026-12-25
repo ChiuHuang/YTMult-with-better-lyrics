@@ -378,6 +378,34 @@ static NSString *YTMUArtistCredit(NSDictionary *recording) {
             NSString *a = self.currentArtist;
             NSString *v = self.currentVideoID;
             if (!t.length || !a.length) return;
+            // Cross-song guard (2026-12-25 capture): the debounce pair can
+            // still be crossed -- NEW videoID with the PREVIOUS song's
+            // title/artist -- when the now-playing dict and the resolved
+            // video id settle in the opposite order. The server then
+            // ranks a Soundcharts-by-title hit under the new video id.
+            // Verify against the player's own videoDetails for the
+            // CURRENT video before firing; a mismatch drops this pair
+            // and the settled hook call reschedules with the right one.
+            @try {
+                YTPlayerViewController *pl = g_activePlayer;
+                if (pl && [pl respondsToSelector:@selector(playerResponse)]) {
+                    id resp = pl.playerResponse;
+                    id data = (resp && [resp respondsToSelector:@selector(playerData)]) ? [resp valueForKey:@"playerData"] : nil;
+                    id det = (data && [data respondsToSelector:@selector(videoDetails)]) ? [data valueForKey:@"videoDetails"] : nil;
+                    NSString *detTitle = (det && [det respondsToSelector:@selector(title)]) ? [[det valueForKey:@"title"] copy] : nil;
+                    NSString *detAuthor = (det && [det respondsToSelector:@selector(author)]) ? [[det valueForKey:@"author"] copy] : nil;
+                    if (detTitle.length && detAuthor.length) {
+                        NSString *lt = t.lowercaseString, *la = a.lowercaseString;
+                        NSString *ldt = detTitle.lowercaseString, *lda = detAuthor.lowercaseString;
+                        BOOL titleMatch = [ldt containsString:lt] || [lt containsString:ldt];
+                        BOOL artistMatch = [lda containsString:la] || [la containsString:lda];
+                        if (!titleMatch && !artistMatch) {
+                            YTMULogISRC([NSString stringWithFormat:@"Dropped crossed lookup pair vid=%@ title=%@ artist=%@ (details: %@ / %@)", v, t, a, detTitle, detAuthor]);
+                            return;
+                        }
+                    }
+                }
+            } @catch (__unused NSException *e) { }
             [self lookupISRCForTitle:t artist:a videoID:v];
         });
     });

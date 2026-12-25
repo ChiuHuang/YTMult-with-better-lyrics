@@ -449,6 +449,9 @@ void YTMUDebugDeviceNoteLog(NSString *src, NSString *line);
 // its hash, so this is the one place the credential for GET /api/debug/fetch
 // (X-YTMU-Debug-Token header) can be copied from.
 NSString *YTMUDebugDeviceToken(void);
+// Opens the vendored FLEX explorer (Source/FLEXBridge.x). Debug page
+// row + status-bar long-press (token-gated) are the only entries.
+void YTMUDebugShowFLEX(void);
 // Downloaded files (Source/FFMpegDownloader.m records on success,
 // Source/Downloading.x reads to feed the file back to the player).
 void YTMURememberDownload(NSString *videoID, NSString *mediaName);

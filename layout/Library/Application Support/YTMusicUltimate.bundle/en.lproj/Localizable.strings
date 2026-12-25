@@ -417,3 +417,6 @@
 "SING_SERVER_DISABLED" = "Server processing is off";
 "SING_SERVER_NEED_SONG" = "Play a downloaded song first";
 "SING_SERVER_NEED_PAIRING" = "Pair this device in Debug first";
+
+"DEBUG_FLEX" = "FLEX Explorer";
+"DEBUG_FLEX_DESC" = "Browse the live view hierarchy and objects (long-press the status bar also works while paired)";

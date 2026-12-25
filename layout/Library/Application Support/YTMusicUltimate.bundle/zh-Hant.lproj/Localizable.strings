@@ -416,3 +416,6 @@
 "SING_SERVER_DISABLED" = "伺服器處理未啟用";
 "SING_SERVER_NEED_SONG" = "請先播放已下載的歌曲";
 "SING_SERVER_NEED_PAIRING" = "請先在 Debug 配對這台裝置";
+
+"DEBUG_FLEX" = "FLEX Explorer";
+"DEBUG_FLEX_DESC" = "瀏覽即時檢視階層與物件（配對後也可長按狀態列）";
