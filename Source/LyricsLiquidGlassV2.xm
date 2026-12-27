@@ -80,7 +80,7 @@ static UIView *YTMUGlassBackdrop(YTMULyricsViewController *vc, const void *key,
     }
     return glass;
 }
-static char kTransportGlassKey, kVolumeGlassKey, kCloseGlassKey,
+static char kTransportGlassKey, kCloseGlassKey,
             kLyricGlassKey, kQueueGlassKey, kSingGlassKey;
 
 %hook YTMULyricsViewController
@@ -115,21 +115,20 @@ if(self.landscapeInfoPanel)self.landscapeInfoPanel.backgroundColor=UIColor.clear
     UIView *info = self.landscapeInfoPanel;
     if (info && !info.hidden && self.landscapePlayButton &&
         !CGRectIsEmpty(self.landscapePlayButton.frame)) {
-        // Transport: one capsule behind the bare glyph trio.
+        // Transport: one capsule behind the bare glyph trio. The inset is
+        // tighter than the old -18/-8: with 44pt frames the capsule was
+        // mostly empty glass crowding the seek bar and the volume row.
         CGRect trio = CGRectUnion(self.landscapePrevButton.frame,
                                   self.landscapeNextButton.frame);
         trio = CGRectUnion(trio, self.landscapePlayButton.frame);
         YTMUGlassBackdrop(self, &kTransportGlassKey, info,
                           self.landscapePrevButton,
-                          CGRectInset(trio, -18, -8));
-        // Volume: glass pill behind the system slider, which otherwise
-        // floats as a bare track with an oversized thumb.
-        if (self.mergedVolumeView && !self.mergedVolumeView.hidden &&
-            !CGRectIsEmpty(self.mergedVolumeView.frame)) {
-            YTMUGlassBackdrop(self, &kVolumeGlassKey, info,
-                              self.mergedVolumeView,
-                              CGRectInset(self.mergedVolumeView.frame, -10, -4));
-        }
+                          CGRectInset(trio, -14, -6));
+        // Volume: NO glass pill. The pill outline around the slider's own
+        // pill track/thumb was a double layer that made the volume row
+        // louder than the seek bar; LyricsSheet now frames the slider
+        // between speaker glyphs with a small thumb and thin track, and it
+        // floats bare like the seek bar above it.
         // Close + bottom row: glass circles behind the bare glyphs.
         if (self.landscapeExitButton && !self.landscapeExitButton.hidden &&
             !CGRectIsEmpty(self.landscapeExitButton.frame)) {
@@ -156,20 +155,23 @@ if(self.landscapeInfoPanel)self.landscapeInfoPanel.backgroundColor=UIColor.clear
                               self.mergedQueueButton,
                               CGRectInset(self.mergedQueueButton.frame, -2, -2));
         }
-        // Progress: song-tinted glass track/fill instead of flat ink,
-        // knob ringed in the same border. Frames stay LyricsSheet's.
+        // Progress: geometry only. Colours are LyricsSheet's
+        // (ytmu_applySeekColors -- softened song accent for fill/knob/
+        // elapsed, neutral track); repainting them here with the raw
+        // accent after every layout is what made the knob neon-red on a
+        // saturated cover while the times stayed grey. The knob keeps its
+        // song-glass ring.
         if (self.landscapeProgressTrack) {
-            self.landscapeProgressTrack.backgroundColor = YTMUSongGlassFill(0.35);
-            self.landscapeProgressTrack.layer.cornerRadius = 1.5;
+            self.landscapeProgressTrack.layer.cornerRadius =
+                CGRectGetHeight(self.landscapeProgressTrack.bounds) * 0.5;
             self.landscapeProgressTrack.layer.cornerCurve = kCACornerCurveContinuous;
         }
         if (self.landscapeProgressFill) {
-            self.landscapeProgressFill.backgroundColor = YTMUSongAccent(0.95);
-            self.landscapeProgressFill.layer.cornerRadius = 1.5;
+            self.landscapeProgressFill.layer.cornerRadius =
+                CGRectGetHeight(self.landscapeProgressFill.bounds) * 0.5;
             self.landscapeProgressFill.layer.cornerCurve = kCACornerCurveContinuous;
         }
         if (self.landscapeProgressKnob) {
-            self.landscapeProgressKnob.backgroundColor = YTMUSongAccent(1.0);
             self.landscapeProgressKnob.layer.cornerRadius =
                 CGRectGetHeight(self.landscapeProgressKnob.bounds) * 0.5;
             self.landscapeProgressKnob.layer.borderWidth = 0.75;

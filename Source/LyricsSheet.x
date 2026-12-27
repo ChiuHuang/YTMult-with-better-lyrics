@@ -250,6 +250,94 @@ static UIColor *YTMULyricFill(UIView *refView) {
     (void)refView;
     return YTMUSongGlassFill(0.42);
 }
+// Merged-page seek/volume geometry. The seek bar is the primary scrub
+// affordance, so its track is 5pt with a 10pt knob; the volume slider is
+// secondary and must read quieter than it (3pt track, 14pt thumb) -- the
+// stock MPVolumeView pill thumb was the loudest thing in the bottom stack.
+static const CGFloat kYTMUSeekTrackHeight = 5.0;
+static const CGFloat kYTMUSeekKnobSize = 10.0;
+static const CGFloat kYTMUVolumeThumbSize = 14.0;
+static const CGFloat kYTMUVolumeTrackHeight = 3.0;
+enum {
+    kYTMUMergedVolumeLowIconTag = 7110,
+    kYTMUMergedVolumeHighIconTag = 7111,
+    kYTMUMergedSingBadgeTag = 7112,
+};
+
+// Song accent for small chrome (seek fill/knob, elapsed time, active Sing).
+// YTMUSongAccent alone is tuned as the one loud spot (saturation to .92), so
+// on a red cover the seek knob was a neon-red dot against grey times. Blend
+// it toward the lyric ink: same hue family, no neon, and elapsed/knob/fill
+// agree with each other instead of clashing. No sampled hue -> plain ink,
+// never the sage/olive fallback the glass tokens carry.
+static UIColor *YTMUChromeAccent(CGFloat inkBlend, UIView *refView) {
+    CGFloat h = 0, sat = 0, b = 0;
+    if (!YTMUSongHue(YTMULGArtworkTint(), &h, &sat, &b))
+        return YTMULyricInk(0.95, 0.9, refView);
+    return YTMULGBlendColor(YTMUSongAccent(1.0),
+                            YTMULyricInk(1.0, 1.0, refView), inkBlend);
+}
+
+// Cached slider artwork for the merged volume row. MPVolumeView owns the
+// slider and may rebuild it (route change, layout), so styling is re-applied
+// from the merged layout pass; the images are cached by colour and only
+// re-set when the slider does not already carry them, so a layout pass that
+// changes nothing also invalidates nothing.
+static UIImage *YTMUVolumeThumbImage(UIColor *fill) {
+    static UIImage *image;
+    static UIColor *imageColor;
+    if (image && [imageColor isEqual:fill]) return image;
+    CGFloat d = kYTMUVolumeThumbSize;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(d, d), NO, 0.0);
+    [fill setFill];
+    [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(0.5, 0.5, d - 1.0, d - 1.0)] fill];
+    image = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    imageColor = fill;
+    return image;
+}
+static UIImage *YTMUVolumeTrackImage(UIColor *fill, int slot) {
+    // One cache slot per side (0 = minimum, 1 = maximum): their colours
+    // differ, so a single slot keyed on colour would regenerate both images
+    // on every layout pass.
+    static UIImage *images[2];
+    static UIColor *colors[2];
+    CGFloat h = kYTMUVolumeTrackHeight;
+    if (images[slot] && [colors[slot] isEqual:fill]) return images[slot];
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(9.0, h), NO, 0.0);
+    [fill setFill];
+    [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, 9.0, h)
+                                cornerRadius:h * 0.5] fill];
+    UIImage *raw = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    UIImage *image = [raw resizableImageWithCapInsets:UIEdgeInsetsMake(0, 4, 0, 4)
+                                          resizingMode:UIImageResizingModeStretch];
+    images[slot] = image;
+    colors[slot] = fill;
+    return image;
+}
+static void YTMUStyleMergedVolumeSlider(UISlider *slider, UIView *refView) {
+    if (!slider) return;
+    UIColor *ink = YTMULyricInk(1.0, 1.0, refView);
+    slider.minimumTrackTintColor = [ink colorWithAlphaComponent:0.55];
+    slider.maximumTrackTintColor = [ink colorWithAlphaComponent:0.18];
+    slider.thumbTintColor = ink;
+    // Tint alone cannot shrink the stock pill thumb or thin the track; the
+    // images can. If the system slider ever ignores them the tints above
+    // still leave a functional, quieter control.
+    UIImage *thumb = YTMUVolumeThumbImage(ink);
+    if (slider.currentThumbImage != thumb) {
+        [slider setThumbImage:thumb forState:UIControlStateNormal];
+        [slider setThumbImage:thumb forState:UIControlStateHighlighted];
+    }
+    UIImage *minTrack = YTMUVolumeTrackImage([ink colorWithAlphaComponent:0.55], 0);
+    if (slider.currentMinimumTrackImage != minTrack)
+        [slider setMinimumTrackImage:minTrack forState:UIControlStateNormal];
+    UIImage *maxTrack = YTMUVolumeTrackImage([ink colorWithAlphaComponent:0.18], 1);
+    if (slider.currentMaximumTrackImage != maxTrack)
+        [slider setMaximumTrackImage:maxTrack forState:UIControlStateNormal];
+}
+
 // Base wash + blur style, also keyed on background brightness (not the OS
 // theme). Snapshots: re-resolve via ytmu_refreshBgDerivedInk when the probe
 // lands (until then YTMUBgIsLight falls back to the OS theme).
@@ -2132,6 +2220,7 @@ static void YTMURestoreHostChromeForLyrics(YTMULyricsViewController *vc) {
 - (void)ytmu_requestArtworkOnce:(NSString *)videoID;
 - (NSString *)ytmu_artworkTargetVideoID;
 - (void)ytmu_refreshChromeInk;
+- (void)ytmu_applySeekColors;
 - (void)ytmu_resolveProviderIndexSaved:(NSString *)saved;
 - (void)ytmu_applyProviderAtIndex:(NSInteger)idx;
 - (void)ytmu_stepProvider:(UIButton *)sender;
@@ -2494,33 +2583,33 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
     [self.landscapeInfoPanel addSubview:self.landscapeArtistLabel];
 
     self.landscapeProgressTrack = [[UIView alloc] initWithFrame:CGRectZero];
-    self.landscapeProgressTrack.backgroundColor = YTMULyricInk(0.25, 0.2, self.view);
-    self.landscapeProgressTrack.layer.cornerRadius = 1.5;
+    self.landscapeProgressTrack.backgroundColor = YTMULyricInk(0.3, 0.25, self.view);
+    self.landscapeProgressTrack.layer.cornerRadius = kYTMUSeekTrackHeight * 0.5;
     self.landscapeProgressTrack.layer.masksToBounds = YES;
     [self.landscapeInfoPanel addSubview:self.landscapeProgressTrack];
 
     self.landscapeProgressFill = [[UIView alloc] initWithFrame:CGRectZero];
-    self.landscapeProgressFill.backgroundColor = YTMULyricInk(0.95, 0.9, self.view);
-    self.landscapeProgressFill.layer.cornerRadius = 1.5;
+    self.landscapeProgressFill.backgroundColor = YTMUChromeAccent(0.3, self.view);
+    self.landscapeProgressFill.layer.cornerRadius = kYTMUSeekTrackHeight * 0.5;
     self.landscapeProgressFill.layer.masksToBounds = YES;
     [self.landscapeProgressTrack addSubview:self.landscapeProgressFill];
 
     self.landscapeProgressKnob = [[UIView alloc] initWithFrame:CGRectZero];
-    self.landscapeProgressKnob.backgroundColor = YTMULyricInk(1.0, 1.0, self.view);
-    self.landscapeProgressKnob.layer.cornerRadius = 4;
+    self.landscapeProgressKnob.backgroundColor = YTMUChromeAccent(0.3, self.view);
+    self.landscapeProgressKnob.layer.cornerRadius = kYTMUSeekKnobSize * 0.5;
     self.landscapeProgressKnob.layer.masksToBounds = YES;
     self.landscapeProgressKnob.userInteractionEnabled = NO;
     [self.landscapeInfoPanel addSubview:self.landscapeProgressKnob];
 
     self.landscapeElapsedLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.landscapeElapsedLabel.font = [UIFont monospacedDigitSystemFontOfSize:10 weight:UIFontWeightRegular];
-    self.landscapeElapsedLabel.textColor = YTMULyricInk(0.6, 0.6, self.view);
+    self.landscapeElapsedLabel.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
+    self.landscapeElapsedLabel.textColor = YTMUChromeAccent(0.55, self.view);
     self.landscapeElapsedLabel.text = @"0:00";
     [self.landscapeInfoPanel addSubview:self.landscapeElapsedLabel];
 
     self.landscapeTotalLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.landscapeTotalLabel.font = [UIFont monospacedDigitSystemFontOfSize:10 weight:UIFontWeightRegular];
-    self.landscapeTotalLabel.textColor = YTMULyricInk(0.6, 0.6, self.view);
+    self.landscapeTotalLabel.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
+    self.landscapeTotalLabel.textColor = YTMULyricInk(0.75, 0.7, self.view);
     self.landscapeTotalLabel.textAlignment = NSTextAlignmentRight;
     self.landscapeTotalLabel.text = @"0:00";
     [self.landscapeInfoPanel addSubview:self.landscapeTotalLabel];
@@ -2613,6 +2702,18 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
         [self.mergedSingButton setTitleColor:YTMULyricInk(0.9, 0.9, self.view) forState:UIControlStateNormal];
     }
     self.mergedSingButton.accessibilityLabel = @"Sing: Normal";
+    self.mergedSingButton.layer.cornerRadius = 22;
+    // Mode badge (伴奏 / 人聲) under the glyph, shown only for a stem mode;
+    // ytmu_refreshStreamButtons owns its text/visibility, the merged layout
+    // pass owns its frame. A tag, not a property: this row's views are
+    // already framed by tag lookup elsewhere in the panel.
+    UILabel *singBadge = [[UILabel alloc] initWithFrame:CGRectMake(0, 31, 44, 11)];
+    singBadge.tag = kYTMUMergedSingBadgeTag;
+    singBadge.font = [UIFont systemFontOfSize:9 weight:UIFontWeightSemibold];
+    singBadge.textAlignment = NSTextAlignmentCenter;
+    singBadge.userInteractionEnabled = NO;
+    singBadge.hidden = YES;
+    [self.mergedSingButton addSubview:singBadge];
     self.mergedSingButton.hidden = YES;
     [self.mergedSingButton addTarget:self action:@selector(ytmu_mergedSingTap:) forControlEvents:UIControlEventTouchUpInside];
     [self.landscapeInfoPanel addSubview:self.mergedSingButton];
@@ -2622,6 +2723,30 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
     self.mergedVolumeView.showsRouteButton = NO;
     self.mergedVolumeView.hidden = YES;
     [self.landscapeInfoPanel addSubview:self.mergedVolumeView];
+
+    // Speaker glyphs flanking the volume slider (Apple Music row): without
+    // them the bare track read as a second seek bar. Framed/tinted by the
+    // merged layout pass, hidden with the slider everywhere else.
+    if (@available(iOS 13.0, *)) {
+        NSArray<NSString *> *iconNames = @[@"speaker.fill", @"speaker.wave.3.fill"];
+        NSInteger iconTags[2] = {kYTMUMergedVolumeLowIconTag, kYTMUMergedVolumeHighIconTag};
+        CGFloat iconSizes[2] = {12, 14};
+        for (int i = 0; i < 2; i++) {
+            UIImageSymbolConfiguration *cfg =
+                [UIImageSymbolConfiguration configurationWithPointSize:iconSizes[i]
+                                                                weight:UIImageSymbolWeightMedium];
+            UIImage *img = [[UIImage systemImageNamed:iconNames[i]]
+                            imageWithConfiguration:cfg];
+            if (!img) continue;
+            UIImageView *icon = [[UIImageView alloc] initWithImage:img];
+            icon.tag = iconTags[i];
+            icon.contentMode = UIViewContentModeCenter;
+            icon.tintColor = [YTMULyricInk(1.0, 1.0, self.view) colorWithAlphaComponent:0.5];
+            icon.userInteractionEnabled = NO;
+            icon.hidden = YES;
+            [self.landscapeInfoPanel addSubview:icon];
+        }
+    }
 
     // Exit: top-right icon button (xmark symbol, "X" text fallback)
     self.landscapeExitButton = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -3510,7 +3635,7 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
     CGFloat fillW = floor(trackW * progress);
     CGRect f = self.landscapeProgressFill.frame;
     f.size.width = fillW;
-    f.size.height = 3;
+    f.size.height = kYTMUSeekTrackHeight;
     f.origin = CGPointZero;
     self.landscapeProgressFill.frame = f;
     if (self.landscapeElapsedLabel) {
@@ -3522,13 +3647,14 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
         if (![self.landscapeTotalLabel.text isEqualToString:tt]) self.landscapeTotalLabel.text = tt;
     }
     if (self.landscapeProgressKnob) {
-        CGFloat knobS = 8;
+        CGFloat knobS = kYTMUSeekKnobSize;
         CGFloat knobX = fillW - knobS / 2.0;
         if (knobX < 0) knobX = 0;
         if (knobX > trackW - knobS) knobX = trackW - knobS;
         CGRect kf = self.landscapeProgressKnob.frame;
         kf.origin.x = self.landscapeProgressTrack.frame.origin.x + knobX;
-        kf.origin.y = self.landscapeProgressTrack.frame.origin.y + (3 - knobS) / 2.0;
+        kf.origin.y = self.landscapeProgressTrack.frame.origin.y +
+                      (kYTMUSeekTrackHeight - knobS) / 2.0;
         kf.size.width = knobS;
         kf.size.height = knobS;
         self.landscapeProgressKnob.frame = kf;
@@ -3559,9 +3685,15 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
 
 - (void)ytmu_setLandscapeTransportIcons {
     if (@available(iOS 13.0, *)) {
+        // backward.end / forward.end are the prev/next-TRACK glyphs (bar +
+        // triangle); plain backward/forward.fill are the double-triangle
+        // rewind/fast-forward pair and read as seek, not skip. Fall back to
+        // them only where the .end symbols do not exist.
         UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIImageSymbolWeightSemibold];
-        UIImage *prev = [[UIImage systemImageNamed:@"backward.fill"] imageWithConfiguration:cfg];
-        UIImage *next = [[UIImage systemImageNamed:@"forward.fill"] imageWithConfiguration:cfg];
+        UIImage *prev = [[UIImage systemImageNamed:@"backward.end.fill"] imageWithConfiguration:cfg]
+            ?: [[UIImage systemImageNamed:@"backward.fill"] imageWithConfiguration:cfg];
+        UIImage *next = [[UIImage systemImageNamed:@"forward.end.fill"] imageWithConfiguration:cfg]
+            ?: [[UIImage systemImageNamed:@"forward.fill"] imageWithConfiguration:cfg];
         if (prev) {
             [self.landscapePrevButton setImage:prev forState:UIControlStateNormal];
             [self.landscapePrevButton setTitle:@"" forState:UIControlStateNormal];
@@ -3795,15 +3927,56 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
     self.landscapeTapticButton.tintColor = taptic ? on : off;
     self.landscapeSingButton.tintColor = sing ? on : off;
     if (self.mergedSingButton) {
+        // Three readable states, not one greyed mic: Normal is a muted mic
+        // outline with no fill; a stem mode gets its own glyph (mic.slash
+        // for instrumental -- your voice is the missing part -- mic.fill
+        // for vocals), the softened song accent, an accent wash inside the
+        // glass circle, and a 伴奏/人聲 badge under the glyph. The tap
+        // handler already re-runs this refresh, so feedback is immediate.
         YTMUVocalSeparationMode mode = [YTMUVocalSeparationManager sharedInstance].selectedMode;
-        BOOL stem = mode != YTMUVocalSeparationModeNormal;
-        self.mergedSingButton.tintColor = stem ? on : off;
-        self.mergedSingButton.accessibilityLabel = mode == YTMUVocalSeparationModeBackgroundOnly
+        BOOL instrumental = mode == YTMUVocalSeparationModeBackgroundOnly;
+        BOOL vocals = mode == YTMUVocalSeparationModeVocalOnly;
+        BOOL stem = instrumental || vocals;
+        UIColor *accent = YTMUChromeAccent(0.3, self.view);
+        self.mergedSingButton.tintColor = stem ? accent : off;
+        self.mergedSingButton.backgroundColor = stem
+            ? [YTMUSongAccent(1.0) colorWithAlphaComponent:0.20]
+            : [UIColor clearColor];
+        self.mergedSingButton.accessibilityLabel = instrumental
             ? @"Sing: Instrumental"
-            : mode == YTMUVocalSeparationModeVocalOnly ? @"Sing: Vocals" : @"Sing: Normal";
+            : vocals ? @"Sing: Vocals" : @"Sing: Normal";
+        UILabel *badge = [self.mergedSingButton viewWithTag:kYTMUMergedSingBadgeTag];
+        if (badge) {
+            badge.hidden = !stem;
+            badge.text = instrumental ? @"伴奏" : vocals ? @"人聲" : nil;
+            badge.textColor = accent;
+            [self.mergedSingButton bringSubviewToFront:badge];
+        }
+        // Glyph rides up to make room for the badge; centred again in Normal.
+        self.mergedSingButton.imageEdgeInsets = stem
+            ? UIEdgeInsetsMake(-9, 0, 9, 0) : UIEdgeInsetsZero;
+        UIImage *img = nil;
         if (@available(iOS 13.0, *)) {
-            UIImage *img = [UIImage systemImageNamed:stem ? @"mic.fill" : @"mic"];
-            if (img) [self.mergedSingButton setImage:img forState:UIControlStateNormal];
+            UIImageSymbolConfiguration *cfg =
+                [UIImageSymbolConfiguration configurationWithPointSize:20
+                                                                weight:UIImageSymbolWeightSemibold];
+            NSString *name = instrumental ? @"mic.slash.fill"
+                           : vocals ? @"mic.fill" : @"mic";
+            img = [[UIImage systemImageNamed:name] imageWithConfiguration:cfg];
+            if (!img && instrumental)
+                img = [[UIImage systemImageNamed:@"mic.slash"] imageWithConfiguration:cfg];
+            if (!img)
+                img = [[UIImage systemImageNamed:@"mic"] imageWithConfiguration:cfg];
+        }
+        if (img) {
+            [self.mergedSingButton setImage:img forState:UIControlStateNormal];
+            [self.mergedSingButton setTitle:@"" forState:UIControlStateNormal];
+        } else {
+            [self.mergedSingButton setImage:nil forState:UIControlStateNormal];
+            [self.mergedSingButton setTitle:stem ? badge.text : @"Sing"
+                                   forState:UIControlStateNormal];
+            [self.mergedSingButton setTitleColor:stem ? accent : off
+                                        forState:UIControlStateNormal];
         }
     }
 }
@@ -4478,6 +4651,17 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
         self.landscapeInfoPanel.hidden = NO;
         self.landscapeExitButton.hidden = NO;
         self.landscapeToolbar.hidden = NO;
+        // The merged bottom row belongs to portrait; the info panel is
+        // reframed as the landscape left column below, so anything left
+        // visible from a portrait pass would float over it.
+        if (self.mergedVolumeView) self.mergedVolumeView.hidden = YES;
+        if (self.mergedQueueButton) self.mergedQueueButton.hidden = YES;
+        if (self.mergedLyricButton) self.mergedLyricButton.hidden = YES;
+        if (self.mergedSingButton) self.mergedSingButton.hidden = YES;
+        UIView *volLowIconL = [self.landscapeInfoPanel viewWithTag:kYTMUMergedVolumeLowIconTag];
+        if (volLowIconL) volLowIconL.hidden = YES;
+        UIView *volHighIconL = [self.landscapeInfoPanel viewWithTag:kYTMUMergedVolumeHighIconTag];
+        if (volHighIconL) volHighIconL.hidden = YES;
         // One close affordance per configuration: in landscape that is
         // landscapeExitButton, so the portrait header's "X" and its menu button
         // (which sat on top of the exit button) both step aside. They are
@@ -4542,11 +4726,11 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
         self.landscapeArtistLabel.frame = CGRectMake(0, 22, colW, 16);
 
         // Time labels + thin progress bar + knob.
-        CGFloat timesY = 46;
-        self.landscapeElapsedLabel.frame = CGRectMake(0, timesY, 60, 12);
-        self.landscapeTotalLabel.frame = CGRectMake(colW - 60, timesY, 60, 12);
-        CGFloat barY = timesY + 16;
-        self.landscapeProgressTrack.frame = CGRectMake(0, barY, colW, 3);
+        CGFloat timesY = 44;
+        self.landscapeElapsedLabel.frame = CGRectMake(0, timesY, 64, 16);
+        self.landscapeTotalLabel.frame = CGRectMake(colW - 64, timesY, 64, 16);
+        CGFloat barY = timesY + 18;
+        self.landscapeProgressTrack.frame = CGRectMake(0, barY, colW, kYTMUSeekTrackHeight);
         CGFloat progress = 0;
         CGFloat totalTime = 0;
         CGFloat curTime = 0;
@@ -4559,23 +4743,24 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
         if (progress > 1) progress = 1;
         CGFloat trackW = self.landscapeProgressTrack.bounds.size.width;
         CGFloat fillW = floor(trackW * progress);
-        self.landscapeProgressFill.frame = CGRectMake(0, 0, fillW, 3);
+        self.landscapeProgressFill.frame = CGRectMake(0, 0, fillW, kYTMUSeekTrackHeight);
         self.landscapeElapsedLabel.text = [self ytmu_formatTime:curTime];
         self.landscapeTotalLabel.text = [self ytmu_formatTime:totalTime];
-        CGFloat knobS = 8;
+        CGFloat knobS = kYTMUSeekKnobSize;
         CGFloat knobX = fillW - knobS / 2.0;
         if (knobX < 0) knobX = 0;
         if (knobX > trackW - knobS) knobX = trackW - knobS;
-        self.landscapeProgressKnob.frame = CGRectMake(knobX, barY + (3 - knobS) / 2.0, knobS, knobS);
+        self.landscapeProgressKnob.frame = CGRectMake(knobX, barY + (kYTMUSeekTrackHeight - knobS) / 2.0, knobS, knobS);
 
-        // Centered minimal transport: prev, filled-circle play, next.
+        // Centered minimal transport: bare prev/play/next glyphs, all in
+        // 44pt frames (play glyph 28pt, prev/next 24pt -- ses_sizes).
         CGFloat tY = barY + 14;
-        CGFloat iconS = 44, playD = 48, tGap = 24;
+        CGFloat iconS = 44, playD = 44, tGap = 24;
         CGFloat totalBtnW = iconS + playD + iconS + tGap * 2;
         CGFloat btnX0 = floor((colW - totalBtnW) / 2.0);
-        self.landscapePrevButton.frame = CGRectMake(btnX0, tY + 2, iconS, iconS);
+        self.landscapePrevButton.frame = CGRectMake(btnX0, tY, iconS, iconS);
         self.landscapePlayButton.frame = CGRectMake(btnX0 + iconS + tGap, tY, playD, playD);
-        self.landscapeNextButton.frame = CGRectMake(btnX0 + iconS + tGap + playD + tGap, tY + 2, iconS, iconS);
+        self.landscapeNextButton.frame = CGRectMake(btnX0 + iconS + tGap + playD + tGap, tY, iconS, iconS);
         self.landscapePlayButton.layer.cornerRadius = playD / 2.0;
 
         // Top-right exit circle.
@@ -4772,25 +4957,30 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
             if (safeBottomP == 0 && self.view.window) {
                 safeBottomP = self.view.window.safeAreaInsets.bottom;
             }
-            CGFloat iconS = 44, playD = 52, tGap = 28;
+            // Play is a 44pt frame with a 28pt glyph (ses_sizes), not the
+            // old 52pt frame that made pause tower over prev/next; the
+            // saved height goes into the gaps around the transport capsule
+            // so it stops crowding the seek bar above and volume below.
+            CGFloat iconS = 44, playD = 44, tGap = 34;
             CGFloat transH = playD;
-            CGFloat volH = 30;
+            CGFloat volH = 26;
             CGFloat bottomRowH = 44;
-            CGFloat needBottom = transH + 26 + volH + bottomRowH + 24;
+            CGFloat needBottom = transH + 18 + volH + 12 + bottomRowH + 20;
             CGFloat transY = MAX(coverY + coverS + 44, H - safeBottomP - needBottom);
             CGFloat totalBtnW = iconS + playD + iconS + tGap * 2;
             CGFloat btnX0 = floor((W - totalBtnW) / 2.0);
-            self.landscapePrevButton.frame = CGRectMake(btnX0, transY + 4, iconS, iconS);
+            self.landscapePrevButton.frame = CGRectMake(btnX0, transY, iconS, iconS);
             self.landscapePlayButton.frame = CGRectMake(btnX0 + iconS + tGap, transY, playD, playD);
-            self.landscapeNextButton.frame = CGRectMake(btnX0 + iconS + tGap + playD + tGap, transY + 4, iconS, iconS);
+            self.landscapeNextButton.frame = CGRectMake(btnX0 + iconS + tGap + playD + tGap, transY, iconS, iconS);
             self.landscapePlayButton.layer.cornerRadius = playD / 2.0;
 
             CGFloat trackW = W - margin * 2;
-            CGFloat trackY = transY - 26;
-            CGFloat timesY = trackY - 16;
-            self.landscapeElapsedLabel.frame = CGRectMake(margin, timesY, 60, 12);
-            self.landscapeTotalLabel.frame = CGRectMake(W - margin - 60, timesY, 60, 12);
-            self.landscapeProgressTrack.frame = CGRectMake(margin, trackY, trackW, 3);
+            CGFloat trackY = transY - 30;
+            CGFloat timesY = trackY - 20;
+            self.landscapeElapsedLabel.frame = CGRectMake(margin, timesY, 64, 16);
+            self.landscapeTotalLabel.frame = CGRectMake(W - margin - 64, timesY, 64, 16);
+            self.landscapeProgressTrack.frame = CGRectMake(margin, trackY, trackW, kYTMUSeekTrackHeight);
+            [self ytmu_applySeekColors];
             CGFloat prog = 0, tot = 0, cur = 0;
             if (g_activePlayer && [g_activePlayer respondsToSelector:@selector(currentVideoTotalMediaTime)]) {
                 tot = g_activePlayer.currentVideoTotalMediaTime;
@@ -4799,32 +4989,50 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
             }
             prog = MIN(1., MAX(0., prog));
             CGFloat fillW = floor(trackW * prog);
-            self.landscapeProgressFill.frame = CGRectMake(0, 0, fillW, 3);
+            self.landscapeProgressFill.frame = CGRectMake(0, 0, fillW, kYTMUSeekTrackHeight);
             self.landscapeElapsedLabel.text = [self ytmu_formatTime:cur];
             self.landscapeTotalLabel.text = [self ytmu_formatTime:tot];
-            CGFloat knobS = 8;
+            CGFloat knobS = kYTMUSeekKnobSize;
             CGFloat knobX = MIN(MAX(fillW - knobS / 2.0, 0), MAX(0., trackW - knobS));
-            self.landscapeProgressKnob.frame = CGRectMake(margin + knobX, trackY + (3 - knobS) / 2.0, knobS, knobS);
+            self.landscapeProgressKnob.frame = CGRectMake(margin + knobX, trackY + (kYTMUSeekTrackHeight - knobS) / 2.0, knobS, knobS);
 
-            // Apple Music bottom stack under transport (screenshot 1):
-            // volume slider, then lyric-mode / airplay-space / queue row.
-            CGFloat volY = transY + transH + 14;
+            // Apple Music bottom stack under transport: speaker glyph,
+            // quiet volume slider, speaker glyph, then the lyric-mode /
+            // Sing / queue row. No glass pill behind the slider any more
+            // (LyricsLiquidGlassV2 dropped it): the pill outline around a
+            // pill track was the double layer, and the icons now say what
+            // the slider is without a container.
+            CGFloat volY = transY + transH + 18;
+            CGFloat volIconS = 20, volIconGap = 8;
             self.mergedVolumeView.hidden = NO;
-            self.mergedVolumeView.frame = CGRectMake(margin, volY, trackW, volH);
-            CGFloat botY = volY + volH + 10;
+            self.mergedVolumeView.frame = CGRectMake(margin + volIconS + volIconGap, volY,
+                                                     trackW - (volIconS + volIconGap) * 2, volH);
+            UIView *volLowIcon = [self.landscapeInfoPanel viewWithTag:kYTMUMergedVolumeLowIconTag];
+            UIView *volHighIcon = [self.landscapeInfoPanel viewWithTag:kYTMUMergedVolumeHighIconTag];
+            UIColor *volIconTint = [YTMULyricInk(1.0, 1.0, self.view) colorWithAlphaComponent:0.5];
+            if (volLowIcon) {
+                volLowIcon.hidden = NO;
+                volLowIcon.frame = CGRectMake(margin, volY + (volH - volIconS) / 2.0, volIconS, volIconS);
+                volLowIcon.tintColor = volIconTint;
+            }
+            if (volHighIcon) {
+                volHighIcon.hidden = NO;
+                volHighIcon.frame = CGRectMake(W - margin - volIconS, volY + (volH - volIconS) / 2.0, volIconS, volIconS);
+                volHighIcon.tintColor = volIconTint;
+            }
+            CGFloat botY = volY + volH + 12;
             self.mergedLyricButton.hidden = NO;
             self.mergedQueueButton.hidden = NO;
             self.mergedLyricButton.frame = CGRectMake(margin, botY, bottomRowH, bottomRowH);
             self.mergedQueueButton.frame = CGRectMake(W - margin - bottomRowH, botY, bottomRowH, bottomRowH);
             self.mergedSingButton.hidden = !YTMUSingUnlocked();
             self.mergedSingButton.frame = CGRectMake((W - bottomRowH) / 2.0, botY, bottomRowH, bottomRowH);
+            UILabel *singBadge = [self.mergedSingButton viewWithTag:kYTMUMergedSingBadgeTag];
+            if (singBadge)
+                singBadge.frame = CGRectMake(0, bottomRowH - 13, bottomRowH, 11);
             for (UIView *sv in self.mergedVolumeView.subviews) {
-                if ([sv isKindOfClass:[UISlider class]]) {
-                    UISlider *sl = (UISlider *)sv;
-                    sl.minimumTrackTintColor = YTMULyricInk(0.85, 0.75, self.view);
-                    sl.maximumTrackTintColor = YTMULyricInk(0.35, 0.35, self.view);
-                    sl.thumbTintColor = YTMULyricInk(1.0, 1.0, self.view);
-                }
+                if ([sv isKindOfClass:[UISlider class]])
+                    YTMUStyleMergedVolumeSlider((UISlider *)sv, self.view);
             }
 
             mergedTop = coverY + coverS + 16;
@@ -4882,6 +5090,10 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
             if (self.mergedQueueButton) self.mergedQueueButton.hidden = YES;
             if (self.mergedLyricButton) self.mergedLyricButton.hidden = YES;
             if (self.mergedSingButton) self.mergedSingButton.hidden = YES;
+            UIView *volLowIconP = [self.landscapeInfoPanel viewWithTag:kYTMUMergedVolumeLowIconTag];
+            if (volLowIconP) volLowIconP.hidden = YES;
+            UIView *volHighIconP = [self.landscapeInfoPanel viewWithTag:kYTMUMergedVolumeHighIconTag];
+            if (volHighIconP) volHighIconP.hidden = YES;
             // Restore the header stream toggles the merged pass hid.
             if (self.tapticStreamButton) self.tapticStreamButton.hidden = NO;
             if (self.singStreamButton) self.singStreamButton.hidden = NO;
@@ -5317,6 +5529,27 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
     }
 }
 
+- (void)ytmu_applySeekColors {
+    // Seek colours live here, not in LyricsLiquidGlassV2: that hook runs
+    // after layout and used to repaint fill/knob with the raw song accent
+    // (neon on a saturated cover) over whatever this file set. Fill, knob
+    // and elapsed share the softened accent; the track stays neutral ink
+    // at an alpha that still reads over the blurred cover, and total time
+    // is plain ink so only the elapsed side carries the hue.
+    UIView *ref = self.view;
+    UIColor *accent = YTMUChromeAccent(0.3, ref);
+    if (self.landscapeProgressTrack)
+        self.landscapeProgressTrack.backgroundColor = YTMULyricInk(0.3, 0.25, ref);
+    if (self.landscapeProgressFill)
+        self.landscapeProgressFill.backgroundColor = accent;
+    if (self.landscapeProgressKnob)
+        self.landscapeProgressKnob.backgroundColor = accent;
+    if (self.landscapeElapsedLabel)
+        self.landscapeElapsedLabel.textColor = YTMUChromeAccent(0.55, ref);
+    if (self.landscapeTotalLabel)
+        self.landscapeTotalLabel.textColor = YTMULyricInk(0.75, 0.7, ref);
+}
+
 - (void)ytmu_refreshChromeInk {
     // Buttons, pills, and transport chrome follow the blurred-artwork
     // brightness (not the OS theme) so they stay readable on any cover.
@@ -5339,9 +5572,7 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
     if (self.landscapeSingButton) self.landscapeSingButton.backgroundColor = fill;
     [self ytmu_refreshStreamButtons];
     if (self.landscapeArtImageView) self.landscapeArtImageView.backgroundColor = fill;
-    if (self.landscapeProgressTrack) self.landscapeProgressTrack.backgroundColor = YTMULyricInk(0.25, 0.2, ref);
-    if (self.landscapeProgressFill) self.landscapeProgressFill.backgroundColor = YTMULyricInk(0.95, 0.9, ref);
-    if (self.landscapeProgressKnob) self.landscapeProgressKnob.backgroundColor = YTMULyricInk(1.0, 1.0, ref);
+    [self ytmu_applySeekColors];
     tintBtn(self.landscapePrevButton);
     tintBtn(self.landscapeNextButton);
     tintBtn(self.landscapeReloadButton);
@@ -5367,8 +5598,8 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
     [self ytmu_applyLandscapeTheme];
     if (self.landscapeTitleLabel) self.landscapeTitleLabel.textColor = YTMULyricInk(1.0, 1.0, self.view);
     if (self.landscapeArtistLabel) self.landscapeArtistLabel.textColor = YTMULyricInk(0.6, 0.6, self.view);
-    if (self.landscapeElapsedLabel) self.landscapeElapsedLabel.textColor = YTMULyricInk(0.6, 0.6, self.view);
-    if (self.landscapeTotalLabel) self.landscapeTotalLabel.textColor = YTMULyricInk(0.6, 0.6, self.view);
+    // Elapsed/total colours are ytmu_applySeekColors' (via the chrome
+    // refresh below), so they follow the song with the fill and knob.
     [self ytmu_refreshChromeInk];
     // reloadData keeps the scroll offset; cells re-resolve ink in configureCell.
     if (self.tableView) [self.tableView reloadData];
