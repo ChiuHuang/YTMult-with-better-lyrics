@@ -822,26 +822,26 @@ static UIView *YTMUFooterFindCast(UIView *root) {
 %hook MDCButton
 - (void)layoutSubviews{
     %orig;
-    if(!PlayerV2()||!YTMUInPlayerControls(self))return;
-    NSString *label=[NSString stringWithFormat:@"%@ %@",self.accessibilityLabel?:@"",self.accessibilityIdentifier?:@""].lowercaseString;
+    if(!PlayerV2()||!YTMUInPlayerControls((UIView *)self))return;
+    NSString *label=[NSString stringWithFormat:@"%@ %@",((UIButton *)self).accessibilityLabel?:@"",((UIButton *)self).accessibilityIdentifier?:@""].lowercaseString;
     NSString *cls=NSStringFromClass(self.class);
-    BOOL play=MIN(CGRectGetWidth(self.bounds),CGRectGetHeight(self.bounds))>=64
-        ||(IsPlay(self)&&![cls containsString:@"Shuffle"]&&![cls containsString:@"Loop"]
+    BOOL play=MIN(CGRectGetWidth(((UIView *)self).bounds),CGRectGetHeight(((UIView *)self).bounds))>=64
+        ||(IsPlay((UIView *)self)&&![cls containsString:@"Shuffle"]&&![cls containsString:@"Loop"]
            &&![label containsString:@"shuffle"]&&![label containsString:@"repeat"]&&![label containsString:@"loop"]);
     NSString *sym=nil;
     if(play)sym=([label containsString:@"pause"]||[label containsString:@"暫停"]||[label containsString:@"暂停"])?@"pause.fill":@"play.fill";
     else if([label containsString:@"next"]||[label containsString:@"下一"])sym=@"forward.fill";
     else if([label containsString:@"previous"]||[label containsString:@"prev"]||[label containsString:@"上一"])sym=@"backward.fill";
-    YTMUBareTransport(self,play,sym);
+    YTMUBareTransport((UIView *)self,play,sym);
 }
 %end
 %hook MDCFloatingButton
 - (void)layoutSubviews{
     %orig;
-    if(!PlayerV2()||!YTMUInPlayerControls(self))return;
-    NSString *label=[NSString stringWithFormat:@"%@ %@",self.accessibilityLabel?:@"",self.accessibilityIdentifier?:@""].lowercaseString;
+    if(!PlayerV2()||!YTMUInPlayerControls((UIView *)self))return;
+    NSString *label=[NSString stringWithFormat:@"%@ %@",((UIButton *)self).accessibilityLabel?:@"",((UIButton *)self).accessibilityIdentifier?:@""].lowercaseString;
     NSString *sym=([label containsString:@"pause"]||[label containsString:@"暫停"]||[label containsString:@"暂停"])?@"pause.fill":@"play.fill";
-    YTMUBareTransport(self,YES,sym);
+    YTMUBareTransport((UIView *)self,YES,sym);
 }
 %end
 
