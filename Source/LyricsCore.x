@@ -1534,7 +1534,12 @@ BOOL isLyricsViewVisibleOnScreen(void) {
         }
     }
     if (!win) return NO;
+    // 9999 = embedded panel lyrics, 9998 = merged portrait lyrics view
+    // (a UIView in the player surface, no controller). Either one on
+    // screen means lyrics are up.
     UIView *existing = [win viewWithTag:9999];
+    if (!existing || existing.hidden || existing.alpha < 0.05 || !existing.window)
+        existing = [win viewWithTag:9998];
     if (!existing || existing.hidden || existing.alpha < 0.05 || !existing.window) return NO;
     CGRect screenBounds = [UIScreen mainScreen].bounds;
     CGRect r = [existing convertRect:existing.bounds toView:nil];

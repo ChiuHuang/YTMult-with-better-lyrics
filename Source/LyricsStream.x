@@ -269,6 +269,24 @@ didReceiveResponse:(NSURLResponse *)response
 
 @end
 
+// Factory for the merged lyrics view (Source/LyricsSheet.x): the client
+// class stays private to this translation unit, the view gets the same
+// stream the controller's category consumes.
+id YTMUOpenLyricsStream(NSURL *url,
+                        void (^onEvent)(NSString *name, NSDictionary *json),
+                        void (^onError)(void),
+                        void (^onClose)(void)) {
+    if (!url) return nil;
+    return [[YTMULyricsSSEClient alloc] initWithURL:url
+                                             onEvent:onEvent
+                                             onError:onError
+                                             onClose:onClose];
+}
+void YTMUCancelLyricsStream(id client) {
+    if ([client isKindOfClass:[YTMULyricsSSEClient class]])
+        [(YTMULyricsSSEClient *)client cancel];
+}
+
 #pragma mark - Character counting helpers
 
 // Composed-character counts, so a reveal never cuts a surrogate pair or an

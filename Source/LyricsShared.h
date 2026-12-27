@@ -185,7 +185,25 @@
 - (void)ytmu_clearType;
 @end
 
-@interface YTMULyricsViewController : UIViewController <UITableViewDelegate, UITableViewDataSource>
+// The surface a lyrics cell talks back to. Two conformers: the legacy
+// YTMULyricsViewController (modal sheet / embedded panel / landscape
+// fullscreen) and YTMUMergedLyricsView, the merged portrait page, which
+// is a plain UIView inside the player surface -- no view controller is
+// created or hosted for the new UI. The cell's word-tap seek resolves
+// its owner through this protocol (nearest conforming superview first,
+// then a conforming ancestor controller) instead of casting
+// _viewControllerForAncestor, which in the merged page is the watch
+// controller and does not answer any of these selectors.
+@protocol YTMULyricsSurface <NSObject>
+@property (nonatomic, strong) NSArray *lyrics;
+@property (nonatomic, strong) UITableView *tableView;
+@property (nonatomic, assign) BOOL isSynced;
+@property (nonatomic, assign) double clockRawTime;
+@property (nonatomic, assign) NSTimeInterval clockRawWall;
+- (NSString *)wbwDisplayTextForLyric:(NSDictionary *)lyric ranges:(NSArray **)outRanges;
+@end
+
+@interface YTMULyricsViewController : UIViewController <UITableViewDelegate, UITableViewDataSource, YTMULyricsSurface>
 @property (nonatomic, strong) UITableView *tableView;
 @property (nonatomic, strong) NSArray *lyrics;
 @property (nonatomic, strong) CADisplayLink *displayLink;
@@ -554,6 +572,16 @@ BOOL YTMUSingUnlocked(void);
 // Render-chain Sing (Source/SingRenderTap.x): the Vitrine architecture
 // in an MTAudioProcessingTap delay line. LeadSeconds is what the
 // reported clock must give back so lyrics match what is heard.
+// The SSE lyrics stream (Source/LyricsStream.x owns the client class;
+// Logos does not share classes across translation units, so the merged
+// view opens the SAME stream through this factory instead of growing a
+// second reader). Returns the client, retained by the caller; cancel
+// through YTMUCancelLyricsStream. Callbacks fire on the main queue.
+id YTMUOpenLyricsStream(NSURL *url,
+                        void (^onEvent)(NSString *name, NSDictionary *json),
+                        void (^onError)(void),
+                        void (^onClose)(void));
+void YTMUCancelLyricsStream(id client);
 BOOL YTMUSingRenderActive(void);
 double YTMUSingRenderLeadSeconds(void);
 void YTMUSingRenderSetMode(NSInteger mode);
