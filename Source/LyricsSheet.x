@@ -4128,7 +4128,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
             imageWithConfiguration:xCfg];
         if (xmark) [self.closeButton setImage:xmark forState:UIControlStateNormal];
     }
-    if (!self.closeButton.imageView.image) {
+    if (!self.closeButton.currentImage) {
         [self.closeButton setTitle:@"X" forState:UIControlStateNormal];
         self.closeButton.titleLabel.font = [UIFont boldSystemFontOfSize:14];
     }
@@ -4358,7 +4358,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
             imageWithConfiguration:cfg];
         if (img) [b setImage:img forState:UIControlStateNormal];
     }
-    if (!b.imageView.image) [b setTitle:fallback forState:UIControlStateNormal];
+    if (!b.currentImage) [b setTitle:fallback forState:UIControlStateNormal];
     b.accessibilityLabel = label;
     [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     [self addSubview:b];
@@ -6689,7 +6689,7 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
         UIImage *qImg = [UIImage systemImageNamed:@"list.bullet"];
         if (qImg) [self.mergedQueueButton setImage:qImg forState:UIControlStateNormal];
     }
-    if (!self.mergedQueueButton.imageView.image) {
+    if (!self.mergedQueueButton.currentImage) {
         [self.mergedQueueButton setTitle:@"≡" forState:UIControlStateNormal];
         [self.mergedQueueButton setTitleColor:YTMULyricInk(0.9, 0.9, self.view) forState:UIControlStateNormal];
     }
@@ -6704,7 +6704,7 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
         UIImage *lImg = [UIImage systemImageNamed:@"quote.bubble"];
         if (lImg) [self.mergedLyricButton setImage:lImg forState:UIControlStateNormal];
     }
-    if (!self.mergedLyricButton.imageView.image) {
+    if (!self.mergedLyricButton.currentImage) {
         [self.mergedLyricButton setTitle:@"♪" forState:UIControlStateNormal];
         [self.mergedLyricButton setTitleColor:YTMULyricInk(0.9, 0.9, self.view) forState:UIControlStateNormal];
     }
@@ -6724,7 +6724,7 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
         UIImage *sImg = [UIImage systemImageNamed:@"mic"];
         if (sImg) [self.mergedSingButton setImage:sImg forState:UIControlStateNormal];
     }
-    if (!self.mergedSingButton.imageView.image) {
+    if (!self.mergedSingButton.currentImage) {
         [self.mergedSingButton setTitle:@"Sing" forState:UIControlStateNormal];
         [self.mergedSingButton setTitleColor:YTMULyricInk(0.9, 0.9, self.view) forState:UIControlStateNormal];
     }
@@ -6813,7 +6813,7 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
         UIImage *pImg = [UIImage systemImageNamed:@"list.bullet"];
         if (pImg) [self.landscapeProviderButton setImage:pImg forState:UIControlStateNormal];
     }
-    if (!self.landscapeProviderButton.imageView.image) {
+    if (!self.landscapeProviderButton.currentImage) {
         [self.landscapeProviderButton setTitle:@"..." forState:UIControlStateNormal];
         [self.landscapeProviderButton setTitleColor:YTMULyricInk(0.9, 0.9, self.view) forState:UIControlStateNormal];
     }
@@ -6827,7 +6827,7 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
         UIImage *rImg = [UIImage systemImageNamed:@"arrow.clockwise"];
         if (rImg) [self.landscapeReloadButton setImage:rImg forState:UIControlStateNormal];
     }
-    if (!self.landscapeReloadButton.imageView.image) {
+    if (!self.landscapeReloadButton.currentImage) {
         [self.landscapeReloadButton setTitle:@"R" forState:UIControlStateNormal];
         [self.landscapeReloadButton setTitleColor:YTMULyricInk(0.9, 0.9, self.view) forState:UIControlStateNormal];
     }
@@ -6856,7 +6856,7 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
             [retranslateBtn setTitle:@"" forState:UIControlStateNormal];
         }
     }
-    if (!retranslateBtn.imageView.image) {
+    if (!retranslateBtn.currentImage) {
         [retranslateBtn setTitle:@"T" forState:UIControlStateNormal];
         [retranslateBtn setTitleColor:YTMULyricInk(0.9, 0.9, self.view) forState:UIControlStateNormal];
         retranslateBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13];
@@ -6874,7 +6874,7 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
         UIImage *pImg = [UIImage systemImageNamed:@"chevron.left"];
         if (pImg) [self.providerPrevButton setImage:pImg forState:UIControlStateNormal];
     }
-    if (!self.providerPrevButton.imageView.image) {
+    if (!self.providerPrevButton.currentImage) {
         [self.providerPrevButton setTitle:@"<" forState:UIControlStateNormal];
     }
     self.providerPrevButton.accessibilityLabel = @"Previous lyric provider";
@@ -6888,7 +6888,7 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
         UIImage *nImg = [UIImage systemImageNamed:@"chevron.right"];
         if (nImg) [self.providerNextButton setImage:nImg forState:UIControlStateNormal];
     }
-    if (!self.providerNextButton.imageView.image) {
+    if (!self.providerNextButton.currentImage) {
         [self.providerNextButton setTitle:@">" forState:UIControlStateNormal];
     }
     self.providerNextButton.accessibilityLabel = @"Next lyric provider";

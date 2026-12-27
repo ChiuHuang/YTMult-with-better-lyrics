@@ -134,7 +134,19 @@ static BOOL YTMUIsPausedLabel(UIView*v){
 // Prev/next are backward.end/forward.end (bar + triangle = track skip);
 // plain backward/forward.fill are the double-triangle seek glyphs the
 // device video showed.
+// Reentrancy guard: this runs inside MDCButton/MDCFloatingButton
+// layoutSubviews and the controls-view layout pass. Touching
+// UIButton.imageView (lazy-create) or setImage: inside layout makes
+// UIKit run layoutBelowIfNeeded, which re-enters these hooks --
+// infinite recursion, stack-guard EXC_BAD_ACCESS on launch
+// (2026-12-27 crash log). Never use .imageView here; currentImage
+// does not create anything, and the guard caps any other
+// layout-triggering mutation to one level.
+static BOOL sYTMUBareTransportActive;
 static void YTMUBareTransport(UIView *v, YTMUTransportRole role){
+    if(sYTMUBareTransportActive)return;
+    sYTMUBareTransportActive=YES;
+    @try{
     UIVisualEffectView *g=objc_getAssociatedObject(v,kGlass);
     if(g)g.hidden=YES;
     v.backgroundColor=UIColor.clearColor;
@@ -212,11 +224,16 @@ static void YTMUBareTransport(UIView *v, YTMUTransportRole role){
                 objc_setAssociatedObject(v,&kGlyphSymKey,sym,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
         }
-        b.imageView.tintColor=UIColor.whiteColor;
-        b.imageView.contentMode=UIViewContentModeCenter;
+        // Existing image subview only -- b.imageView would lazy-create
+        // it and re-enter layout (see guard note above).
+        for(UIView *sub in b.subviews)if([sub isKindOfClass:[UIImageView class]]){
+            sub.tintColor=UIColor.whiteColor;
+            ((UIImageView *)sub).contentMode=UIViewContentModeCenter;
+        }
         b.contentHorizontalAlignment=UIControlContentHorizontalAlignmentCenter;
         b.contentVerticalAlignment=UIControlContentVerticalAlignmentCenter;
     }
+    }@finally{sYTMUBareTransportActive=NO;}
 }
 static BOOL YTMUInPlayerControls(UIView *v){
     for(UIView *u=v.superview;u;u=u.superview)
@@ -375,7 +392,7 @@ static UIButton *YTMUFooterGlyph(UIView *parent, id target, SEL act, NSString *s
         UIImage *img = [[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
         if (img) [b setImage:img forState:UIControlStateNormal];
     }
-    if (!b.imageView.image) {
+    if (!b.currentImage) {
         [b setTitle:sym forState:UIControlStateNormal];
         [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         b.titleLabel.font = [UIFont systemFontOfSize:16];
