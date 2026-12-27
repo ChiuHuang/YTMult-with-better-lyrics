@@ -153,7 +153,7 @@ static void YTMUSingWorkerMain(void) {
     }
 }
 
-static void YTMUSingTapPrepare(MTAudioProcessingTapRef tap, void *clientInfo,
+static void YTMUSingTapPrepare(MTAudioProcessingTapRef tap, CMItemCount maxFrames,
                                const AudioStreamBasicDescription *format) {
     sRate = format->mSampleRate > 0 ? format->mSampleRate : 44100;
     sChannels = format->mChannelsPerFrame;

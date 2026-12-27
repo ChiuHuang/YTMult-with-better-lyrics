@@ -135,22 +135,39 @@ jobs:
           git checkout
           mv *.sdk $THEOS/sdks
 
-      - name: Install cyan
-        run: pipx install --force https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
+      # cyan was the one install with no cache: pipx --force rebuilt its
+      # venv from the pyzule-rw main zip on every run (~38s). Cache the
+      # pipx home instead; bump the key to update cyan.
+      - name: Cache cyan
+        id: cyan
+        uses: actions/cache@v5.0.3
+        with:
+          path: ~/.local/pipx
+          key: cyan-pyzule-1-${{ runner.arch }}
 
-      - name: Download YouTube Music
-        run: wget "${{ env.IPA_URL }}" --no-verbose -O ytm.ipa
+      - name: Install cyan
+        if: steps.cyan.outputs.cache-hit != 'true'
+        run: pipx install https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
+
+      # The base IPA download has no dependency on the tweak build, so it
+      # runs in the background and is awaited at inject time.
+      - name: Download YouTube Music (background)
+        run: |
+          nohup wget "${{ env.IPA_URL }}" --no-verbose -O ytm.ipa > ipa-download.log 2>&1 &
+          echo $! > ipa-download.pid
 
       - name: Build Tweak for Sideloading
         env:
           BUILD_NUMBER: ${{ github.run_number }}
         run: |
           cd main
-          make clean package DEBUG=0 FINALPACKAGE=1 SIDELOADING=1 BUILD_NUMBER=$BUILD_NUMBER
+          make clean package DEBUG=0 FINALPACKAGE=1 SIDELOADING=1 BUILD_NUMBER=$BUILD_NUMBER THEOS_PLATFORM_DEB_COMPRESSION_LEVEL=1
           mv packages/*.deb ../ytmult.deb
 
       - name: Inject tweak into provided IPA
-        run: cyan -i ytm.ipa -o YTMusicUltimate.ipa -uwsf ytmult.deb -n "${{ env.DISPLAY_NAME }}" -b ${{ env.BUNDLE_ID }}
+        run: |
+          wait $(cat ipa-download.pid) || { cat ipa-download.log; exit 1; }
+          cyan -i ytm.ipa -o YTMusicUltimate.ipa -uwsf ytmult.deb -n "${{ env.DISPLAY_NAME }}" -b ${{ env.BUNDLE_ID }}
 
       - name: Enable iOS 18 Music Haptics in Info.plist
         id: ipa_metadata
