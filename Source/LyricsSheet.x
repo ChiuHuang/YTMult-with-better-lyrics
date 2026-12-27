@@ -3732,7 +3732,7 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
         ? YTMUVocalSeparationModeVocalOnly
         : YTMUVocalSeparationModeNormal;
     mgr.selectedMode = next;
-    if (next != YTMUVocalSeparationModeNormal) {
+    if (next != YTMUVocalSeparationModeNormal && !YTMUSingRenderActive()) {
         if (YTMUSingServerModeEnabled()) {
             if (!YTMUSingServerStemURL(g_currentVideoID, next))
                 YTMUSingServerPrepare(nil, nil);
@@ -4755,7 +4755,7 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
             CGFloat prog = 0, tot = 0, cur = 0;
             if (g_activePlayer && [g_activePlayer respondsToSelector:@selector(currentVideoTotalMediaTime)]) {
                 tot = g_activePlayer.currentVideoTotalMediaTime;
-                cur = g_activePlayer.currentVideoMediaTime;
+                cur = MAX(0., g_activePlayer.currentVideoMediaTime - YTMUSingRenderLeadSeconds());
                 if (tot > 0) prog = (CGFloat)(cur / tot);
             }
             prog = MIN(1., MAX(0., prog));

@@ -263,6 +263,9 @@ void YTMUSingDebugPlay(void) {
 }
 
 void YTMUSingPlaybackTick(void) {
+    // Render-chain Sing owns playback while its tap is live; the
+    // second-player paths below would double the stem.
+    if (YTMUSingRenderActive()) return;
     if (sTestVid && (!YTMUSingUnlocked() || !YTMUSingStreamIsActive() || ![sTestVid isEqualToString:g_currentVideoID] || CACurrentMediaTime()>=(sTestDeadline ?: sTestStartBy))) {
         YTMUDebugDeviceNoteLog(@"sing", sTestDeadline ? @"Debug test finished" : @"Debug test ended before stem start");
         sTestVid=nil;

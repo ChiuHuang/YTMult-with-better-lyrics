@@ -551,6 +551,12 @@ BOOL YTMULightThemeEnabled(void);
 BOOL YTMULightThemeActive(void);
 void YTMUApplyLightThemeAppearance(void);
 BOOL YTMUSingUnlocked(void);
+// Render-chain Sing (Source/SingRenderTap.x): the Vitrine architecture
+// in an MTAudioProcessingTap delay line. LeadSeconds is what the
+// reported clock must give back so lyrics match what is heard.
+BOOL YTMUSingRenderActive(void);
+double YTMUSingRenderLeadSeconds(void);
+void YTMUSingRenderSetMode(NSInteger mode);
 BOOL YTMUInterfaceIsLight(UIView *v);
 
 #ifdef __cplusplus

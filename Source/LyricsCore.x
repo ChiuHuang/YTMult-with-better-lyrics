@@ -1273,7 +1273,9 @@ NSString *YTMUResolveCurrentVideoID(void) {
 
 - (void)playbackController:(id)arg1 didReceivePlaybackPositionTime:(double)time {
     %orig;
-    g_currentPlaybackTime = time;
+    // Heard audio trails the decoder by the Sing lead; the clock the
+    // lyrics run on gives that lead back (Vitrine's LeadAt).
+    g_currentPlaybackTime = MAX(0., time - YTMUSingRenderLeadSeconds());
     if (!g_currentVideoID.length && [self respondsToSelector:@selector(currentVideoID)]) {
         NSString *vid = nil;
         @try { vid = [self currentVideoID]; } @catch (NSException *e) { vid = nil; }
