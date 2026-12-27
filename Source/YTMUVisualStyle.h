@@ -137,8 +137,9 @@ static inline void YTMULGApplyDither(UIView *host, UIView *backgroundView, CGFlo
         texture.backgroundColor = [UIColor colorWithPatternImage:YTMULGDitherPattern()];
         objc_setAssociatedObject(host, &key, texture, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    texture.frame = host.bounds;
-    texture.alpha = opacity;
+    if (!CGRectEqualToRect(texture.frame, host.bounds))
+        texture.frame = host.bounds;
+    if (fabs(texture.alpha - opacity) > 0.001) texture.alpha = opacity;
     if (texture.superview != host) {
         if (backgroundView.superview == host) [host insertSubview:texture aboveSubview:backgroundView];
         else [host insertSubview:texture atIndex:0];
@@ -204,40 +205,77 @@ static inline void YTMULGApplyArtworkBackdrop(UIView *host, CGFloat overlayAlpha
     UIView *wash = views[@"wash"];
     UIImage *image = YTMULGCurrentArtwork();
     UIColor *mean = YTMULGCurrentArtworkMean();
-    artwork.frame = host.bounds;
-    artwork.image = image;
-    artwork.hidden = image == nil;
-    blur.frame = host.bounds;
-    blur.alpha = image ? .82 : 0.0;
+    // Value-changed only, every write: this runs from NPVC's
+    // viewDidLayoutSubviews, and same-value frame/image/alpha writes
+    // plus unconditional sendSubviewToBack dirty-mark the host and
+    // re-enter layout -- and the reorder fought FullPlayer's artwork
+    // field (also sendSubviewToBack every pass), so the two backdrop
+    // stacks swapped z-order on alternate passes and the background
+    // visibly flashed between their composites during the morph.
+    if (!CGRectEqualToRect(artwork.frame, host.bounds))
+        artwork.frame = host.bounds;
+    if (artwork.image != image) artwork.image = image;
+    if (artwork.hidden != (image == nil)) artwork.hidden = image == nil;
+    if (!CGRectEqualToRect(blur.frame, host.bounds)) blur.frame = host.bounds;
+    CGFloat blurAlpha = image ? .82 : 0.0;
+    if (fabs(blur.alpha - blurAlpha) > 0.001) blur.alpha = blurAlpha;
     NSNumber *previousStyle = views[@"blurStyle"];
     if (previousStyle.integerValue != blurStyle) {
         blur.effect = [UIBlurEffect effectWithStyle:blurStyle];
         views[@"blurStyle"] = @(blurStyle);
     }
-    tint.frame = host.bounds;
+    if (!CGRectEqualToRect(tint.frame, host.bounds)) tint.frame = host.bounds;
     // Both layers used to blend the sampled colour 28-36% toward olive --
     // dark yellow-green -- which is how a blue cover's background acquired a
     // yellow cast. The tint IS the song colour now (the blur already holds
     // the artwork, so the tint only has to push its hue one step closer), and
     // the wash is plain black: its job is contrast, not colour.
-    tint.backgroundColor = mean ? [mean colorWithAlphaComponent:.34] : UIColor.clearColor;
-    wash.frame = host.bounds;
-    wash.backgroundColor = [(YTMULightThemeActive() ? UIColor.whiteColor : UIColor.blackColor) colorWithAlphaComponent:overlayAlpha];
-    artwork.userInteractionEnabled = NO;
-    blur.userInteractionEnabled = NO;
-    tint.userInteractionEnabled = NO;
-    wash.userInteractionEnabled = NO;
-    // Re-assert BACKMOST every call, in reverse stack order. insertSubview
-    // atIndex:0 / aboveSubview: only guarantees position at insert time:
-    // a container that later inserts its real content at index 0 (tab
-    // switches do this) puts that content UNDER an already-created
-    // backdrop, which then covers it solid. Sending the whole stack to
-    // the back on every apply keeps it behind whatever the host owns.
-    for (UIView *layer in @[wash, tint, blur, artwork]) {
-        if (layer.superview != host) [host insertSubview:layer atIndex:0];
-        else [host sendSubviewToBack:layer];
+    UIColor *tintColor = mean ? [mean colorWithAlphaComponent:.34]
+                              : UIColor.clearColor;
+    if (![tint.backgroundColor isEqual:tintColor])
+        tint.backgroundColor = tintColor;
+    if (!CGRectEqualToRect(wash.frame, host.bounds)) wash.frame = host.bounds;
+    UIColor *washColor = [(YTMULightThemeActive() ? UIColor.whiteColor
+                                                  : UIColor.blackColor)
+        colorWithAlphaComponent:overlayAlpha];
+    if (![wash.backgroundColor isEqual:washColor])
+        wash.backgroundColor = washColor;
+    if (artwork.userInteractionEnabled) artwork.userInteractionEnabled = NO;
+    if (blur.userInteractionEnabled) blur.userInteractionEnabled = NO;
+    if (tint.userInteractionEnabled) tint.userInteractionEnabled = NO;
+    if (wash.userInteractionEnabled) wash.userInteractionEnabled = NO;
+    // Backmost, but reorder ONLY when the stack is actually wrong:
+    // missing from the host, out of relative order, or buried above
+    // real content (index > 4 leaves room for FullPlayer's field at
+    // index 0 -- one fixed order, field then this stack, so neither
+    // owner ever has to move the other's views again). A container
+    // that later inserts real content at index 0 pushes the stack to
+    // indices 1-4/2-5; the >4 test catches the second insertion.
+    NSArray<UIView *> *stack = @[artwork, blur, tint, wash];
+    BOOL orderOK = YES;
+    NSUInteger prev = 0;
+    for (NSUInteger i = 0; i < stack.count; i++) {
+        UIView *layer = stack[i];
+        if (layer.superview != host) { orderOK = NO; break; }
+        NSUInteger idx = [host.subviews indexOfObject:layer];
+        if (idx == NSNotFound || (i > 0 && idx <= prev)) {
+            orderOK = NO; break;
+        }
+        prev = idx;
     }
-    host.backgroundColor = YTMULightThemeActive() ? UIColor.systemBackgroundColor : UIColor.blackColor;
+    if (orderOK && prev > 4) orderOK = NO;
+    if (!orderOK) {
+        for (UIView *layer in @[wash, tint, blur, artwork]) {
+            if (layer.superview != host)
+                [host insertSubview:layer atIndex:0];
+            else
+                [host sendSubviewToBack:layer];
+        }
+    }
+    UIColor *hostColor = YTMULightThemeActive()
+        ? UIColor.systemBackgroundColor : UIColor.blackColor;
+    if (![host.backgroundColor isEqual:hostColor])
+        host.backgroundColor = hostColor;
     YTMULGApplyDither(host, wash, .48);
 }
 
@@ -261,8 +299,9 @@ static inline void YTMULGRemoveArtworkBackdrop(UIView *host) {
     for (UIView *sub in [host.subviews copy]) {
         if (sub.tag == 7318) [sub removeFromSuperview];
     }
-    host.backgroundColor = UIColor.clearColor;
-    host.opaque = NO;
+    if (host.backgroundColor != UIColor.clearColor)
+        host.backgroundColor = UIColor.clearColor;
+    if (host.opaque) host.opaque = NO;
 }
 
 #endif

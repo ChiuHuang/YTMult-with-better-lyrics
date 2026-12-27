@@ -25,8 +25,10 @@ static char kSpectrumKey;
 static char kSpectrumLinkKey;
 static char kVolumeKey;
 static char kFieldArtKey;
+static char kFieldImageKey;
 static char kFooterKey;
 static char kMorphingKey;
+static char kTitleRetryKey;
 static const void *kGlass = &kGlassKey;
 static const void *kAnimated = &kAnimatedKey;
 static const void *kField = &kFieldKey;
@@ -342,7 +344,7 @@ static BOOL KeepBg(NSString*n){return [n hasPrefix:@"YTMGradientScrim"]||[n hasP
 // of the 388pt track) -- a node-only exemption still recursed into those
 // children and cleared their backgroundColor, so the bar went transparent and
 // the full player showed no progress bar at all. Same for a Slider.
-static void ClearRoot(UIView*r,NSInteger d){if(!r||d>7)return;for(UIView*v in r.subviews){NSString*n=NSStringFromClass(v.class);if((v.tag>=7318&&v.tag<=7321)||v.tag==8577||KeepBg(n))continue;if([v isKindOfClass:UIVisualEffectView.class])continue;if([n containsString:@"Slider"]||[n containsString:@"Scrubber"])continue;if(!IsArtwork(v)&&![v isKindOfClass:UILabel.class]&&!IsButton(v)){v.backgroundColor=UIColor.clearColor;v.opaque=NO;}ClearRoot(v,d+1);}}
+static void ClearRoot(UIView*r,NSInteger d){if(!r||d>7)return;static Class mergedCls;static dispatch_once_t once;dispatch_once(&once,^{mergedCls=NSClassFromString(@"YTMUMergedLyricsView");});for(UIView*v in r.subviews){NSString*n=NSStringFromClass(v.class);if(mergedCls&&[v isKindOfClass:mergedCls])continue;if((v.tag>=7318&&v.tag<=7322)||(v.tag>=7360&&v.tag<=7363)||v.tag==8577||v.tag==8580||KeepBg(n))continue;if([v isKindOfClass:UIVisualEffectView.class])continue;if([n containsString:@"Slider"]||[n containsString:@"Scrubber"])continue;if(!IsArtwork(v)&&![v isKindOfClass:UILabel.class]&&!IsButton(v)){YTMUSetBg(v,UIColor.clearColor);if(v.opaque)v.opaque=NO;}ClearRoot(v,d+1);}}
 static void Enter(UIView*v){
     if([objc_getAssociatedObject(v,kAnimated)boolValue])return;
     objc_setAssociatedObject(v,kAnimated,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -376,9 +378,12 @@ static void Enter(UIView*v){
     host.layer.anchorPoint=CGPointMake(.5,1);
     host.layer.position=CGPointMake(oldPos.x+(oldAnchor.x-.5)*CGRectGetWidth(host.bounds),
                                   oldPos.y+(oldAnchor.y-1)*CGRectGetHeight(host.bounds));
-    host.alpha=0;host.transform=CGAffineTransformMakeScale(.95,.95);
+    // No alpha=0 here: Enter runs from viewDidAppear, after the first
+    // presented frame, so zeroing alpha flashed the whole player out
+    // and back in. Scale-only spring from .97.
+    host.transform=CGAffineTransformMakeScale(.97,.97);
     [UIView animateWithDuration:.55 delay:0 usingSpringWithDamping:.92 initialSpringVelocity:.16 options:UIViewAnimationOptionAllowUserInteraction animations:^{
-        host.alpha=1;host.transform=CGAffineTransformIdentity;
+        host.transform=CGAffineTransformIdentity;
     }completion:^(__unused BOOL f){
         host.layer.anchorPoint=oldAnchor;
         host.layer.position=oldPos;
@@ -398,7 +403,10 @@ static void Enter(UIView*v){
     // own rest pose once the morph lands.
     NSMutableArray *stack=[NSMutableArray arrayWithObject:host];
     UIView *artwork=nil;
-    while(stack.count){UIView *u=stack.lastObject;[stack removeLastObject];if(u.tag!=7317&&u.tag!=7331&&u.tag!=7333&&[u isKindOfClass:UIImageView.class]&&((UIImageView*)u).image&&CGRectGetWidth(u.bounds)>=240){artwork=u;break;}[stack addObjectsFromArray:u.subviews];}
+    // Exclude our backdrop image views (7318-7322: dither/theme stack/
+    // field): the field image is full-host >=240pt and DFS could pick
+    // it as "the cover", springing the background instead of the art.
+    while(stack.count){UIView *u=stack.lastObject;[stack removeLastObject];if(u.tag!=7317&&!(u.tag>=7318&&u.tag<=7322)&&u.tag!=7331&&u.tag!=7333&&[u isKindOfClass:UIImageView.class]&&((UIImageView*)u).image&&CGRectGetWidth(u.bounds)>=240&&CGRectGetHeight(u.bounds)>=240){artwork=u;break;}[stack addObjectsFromArray:u.subviews];}
     if(artwork){
         CGRect artWindow=[artwork convertRect:artwork.bounds toView:nil];
         CGRect miniRect=CGRectZero;
@@ -416,9 +424,16 @@ static void Enter(UIView*v){
                 NSMutableArray *mstack=[NSMutableArray arrayWithObject:mini];
                 while(mstack.count){
                     UIView *u=mstack.lastObject;[mstack removeLastObject];
-                    if([u isKindOfClass:UIImageView.class]&&((UIImageView*)u).image&&!u.hidden&&u.alpha>.5){
+                    if([u isKindOfClass:UIImageView.class]&&((UIImageView*)u).image&&!u.hidden&&u.alpha>.5&&((UIImageView*)u).contentMode!=UIViewContentModeCenter){
                         CGRect r=[u convertRect:u.bounds toView:nil];
-                        if(CGRectGetWidth(r)>=30&&CGRectGetWidth(r)<=80){miniRect=r;break;}
+                        // Near-square tile only: the mini pause glyph's
+                        // image view is in the 30-80pt range too, and
+                        // seeding the cover flight from it (or from a
+                        // button ancestor) lands the art on the button.
+                        BOOL inControl=NO;
+                        for(UIView *a=u.superview;a&&a!=mini;a=a.superview)
+                            if([a isKindOfClass:UIControl.class]){inControl=YES;break;}
+                        if(!inControl&&CGRectGetWidth(r)>=30&&CGRectGetWidth(r)<=80&&fabs(CGRectGetWidth(r)-CGRectGetHeight(r))<=8){miniRect=r;break;}
                     }
                     [mstack addObjectsFromArray:u.subviews];
                 }
@@ -537,53 +552,65 @@ static UIView *YTMUFooterFindCast(UIView *root) {
     return nil;
 }
 
+// Take the player-only backdrop/footer off the shared watch host.
+// The field and footer live on the PARENT host (which stays in the
+// hierarchy over/behind browse after minimize), and nothing removed
+// them: the field kept painting the last published artwork behind
+// home (the giant pause glyph, once the mini pause button had been
+// sampled as cover art) and the footer glyph row floated over the
+// home tab + tab bar through the exit morph. The associated objects
+// stay on NPVC.view/host as storage; the next player layout re-adds.
+static void YTMUTeardownPlayerChrome(UIViewController *vc) {
+    UIView *field = objc_getAssociatedObject(vc.view, kField);
+    if (field && field.superview) [field removeFromSuperview];
+    CADisplayLink *link =
+        objc_getAssociatedObject(vc.view, &kSpectrumLinkKey);
+    if (link) {
+        [link invalidate];
+        objc_setAssociatedObject(vc.view, &kSpectrumLinkKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    UIView *host = nil;
+    @try {
+        id parent = [vc valueForKey:@"parentViewController"];
+        if (parent && [parent respondsToSelector:@selector(view)])
+            host = [parent valueForKey:@"view"];
+    } @catch (NSException *e) { host = nil; }
+    for (UIView *h in @[host ?: vc.view, vc.view]) {
+        UIView *footer = objc_getAssociatedObject(h, &kFooterKey);
+        if (footer) YTMUSetHidden(footer, YES);
+    }
+    if (field && field.superview) [field removeFromSuperview];
+}
+
 // YTMNowPlayingViewController's interface arrives via LyricsShared.h's stub
 // header import (Headers/YTMNowPlayingViewController.h); do not re-declare it
 // here -- a second full interface is a duplicate-definition error.
 %hook YTMNowPlayingViewController
 - (void)viewDidAppear:(BOOL)a{%orig;if(PlayerV2())Enter(self.view);}
-- (void)viewDidDisappear:(BOOL)a{
+- (void)viewWillDisappear:(BOOL)a{
     %orig;
-    // Morph-back: closing the player leaves the mini bar, whose own fade-in
-    // runs on the next window entry; here the cover springs .97 -> 1 -> done
-    // so the dismissal reads as the cover folding back, not a hard cut.
-    if(!PlayerV2()||UIAccessibilityIsReduceMotionEnabled())return;
-    // Real views only, mirroring Enter: the host (background field
-    // included) and the carousel artwork itself collapse in place.
-    UIView *host=self.view;
+    // Footer goes first (it floated over home through the exit
+    // morph); the field stays for the dismissal animation itself
+    // and comes down in viewDidDisappear / the layout guard below.
+    UIView *host=nil;
     @try{
         id parent=[self valueForKey:@"parentViewController"];
-        if(parent&&[parent respondsToSelector:@selector(view)]){
-            UIView *pv=[parent valueForKey:@"view"];
-            if([pv isKindOfClass:[UIView class]])host=pv;
-        }
-    }@catch(NSException*e){host=self.view;}
-    NSMutableArray *stack=[NSMutableArray arrayWithObject:host];
-    UIView *artwork=nil;
-    while(stack.count){UIView *u=stack.lastObject;[stack removeLastObject];if(u.tag!=7317&&u.tag!=7331&&u.tag!=7333&&[u isKindOfClass:UIImageView.class]&&((UIImageView*)u).image&&CGRectGetWidth(u.bounds)>=240){artwork=u;break;}[stack addObjectsFromArray:u.subviews];}
-    if(artwork){
-        // Whole-page collapse toward the mini bar dock (bottom-anchored),
-        // mirroring Enter: the sheet shrinks down as the cover spring runs.
-        UIView *root=host;
-        CGPoint oldAnchor=root.layer.anchorPoint;
-        CGPoint oldPos=root.layer.position;
-        root.layer.anchorPoint=CGPointMake(.5,1);
-        root.layer.position=CGPointMake(oldPos.x+(oldAnchor.x-.5)*CGRectGetWidth(root.bounds),
-                                          oldPos.y+(oldAnchor.y-1)*CGRectGetHeight(root.bounds));
-        [UIView animateWithDuration:.5 delay:0 usingSpringWithDamping:.92 initialSpringVelocity:.14 options:UIViewAnimationOptionAllowUserInteraction animations:^{
-            root.transform=CGAffineTransformMakeScale(.96,.96);
-            root.alpha=.7;
-        }completion:^(__unused BOOL f){
-            root.transform=CGAffineTransformIdentity;root.alpha=1;
-            root.layer.anchorPoint=oldAnchor;
-            root.layer.position=oldPos;
-        }];
-        objc_setAssociatedObject(artwork,&kMorphingKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        artwork.transform=CGAffineTransformMakeScale(.97,.97);artwork.alpha=.85;
-        [UIView animateWithDuration:.4 delay:0 usingSpringWithDamping:.88 initialSpringVelocity:.2 options:UIViewAnimationOptionAllowUserInteraction animations:^{artwork.transform=CGAffineTransformIdentity;artwork.alpha=1;}completion:^(__unused BOOL f){objc_setAssociatedObject(artwork,&kMorphingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}];
-    }
+        if(parent&&[parent respondsToSelector:@selector(view)])
+            host=[parent valueForKey:@"view"];
+    }@catch(NSException*e){host=nil;}
+    UIView *footer=objc_getAssociatedObject(host?:self.view,&kFooterKey);
+    if(footer)YTMUSetHidden(footer,YES);
 }
-- (void)viewDidLayoutSubviews{%orig;if(!PlayerV2()||CGRectGetWidth(self.view.bounds)<300)return;self.view.backgroundColor=UIColor.clearColor;[self.view setOpaque:NO];
+- (void)viewDidDisappear:(BOOL)a{
+    %orig;
+    // Teardown only. The old morph-back animated the shared watch
+    // host (alpha .7, scale .96) AFTER disappearing -- by then that
+    // host is the home container, so home faded/shrank under the
+    // mini bar. No post-disappear animation on a shared host.
+    YTMUTeardownPlayerChrome(self);
+}
+- (void)viewDidLayoutSubviews{%orig;if(!PlayerV2()||CGRectGetWidth(self.view.bounds)<300)return;YTMUSetBg(self.view,UIColor.clearColor);if(self.view.opaque)[self.view setOpaque:NO];
     // NPVC.view is only the bottom strip (title..transport); the carousel
     // and header are siblings under the parent watch view. Painting the
     // artwork field on the strip alone left a hard horizontal seam where
@@ -606,15 +633,50 @@ static UIView *YTMUFooterFindCast(UIView *root) {
     // field reorder. The field itself stays exactly where it is --
     // it IS the background both states share, not a clone to swap.
     BOOL mergedUp=YTMUMergedLyricsPresent(fieldHost);
-    if(!mergedUp)ClearRoot(fieldHost,0);
+    if(mergedUp){
+        // Full freeze: no field frame/image/hidden/reorder writes
+        // while the morph ramps the merged backdrop over the field.
+        // An artwork publish landing mid-morph used to swap the
+        // field image in layout (background flash); the spectrum
+        // strip is the only thing that still stands down.
+        UIView *f=objc_getAssociatedObject(self.view,kField);
+        UIView *s=f?objc_getAssociatedObject(f,&kSpectrumKey):nil;
+        if(s)YTMUSetHidden(s,YES);
+        return;
+    }
+    // Only while genuinely presented (same test as the theme
+    // backdrop): NPVC lays out minimized/parked too, and painting
+    // the field/footer then leaves them over browse. The minimize
+    // path does not reliably deliver disappear, so layout is the
+    // teardown that actually runs.
+    {
+        BOOL onScreen=self.view.window!=nil;
+        if(onScreen){
+            for(UIView *v=self.view;v;v=v.superview)
+                if(v.hidden||v.alpha<0.05){onScreen=NO;break;}
+        }
+        if(onScreen){
+            CGRect r=[self.view convertRect:self.view.bounds toView:nil];
+            CGRect hit=CGRectIntersection(r,self.view.window.bounds);
+            onScreen=CGRectGetWidth(hit)>=300&&CGRectGetHeight(hit)>=80;
+            if(onScreen&&fieldHost!=self.view){
+                CGRect hr=[fieldHost convertRect:fieldHost.bounds toView:nil];
+                CGRect hhit=CGRectIntersection(hr,self.view.window.bounds);
+                onScreen=CGRectGetHeight(hhit)>=320;
+            }
+        }
+        if(!onScreen){YTMUTeardownPlayerChrome(self);return;}
+    }
+    ClearRoot(fieldHost,0);
     // Vitrine-style artwork field: the cover itself, softened, fills the
     // player behind every control. One view, created once; the image only
     // swaps when the cached artwork pointer changes.
     UIView *field=objc_getAssociatedObject(self.view,kField);
     UIImage *art=YTMULGCurrentArtwork();
     if(!field){
-        field=[[UIView alloc]init]; field.userInteractionEnabled=NO; field.clipsToBounds=YES; field.alpha=.5;
+        field=[[UIView alloc]init]; field.userInteractionEnabled=NO; field.clipsToBounds=YES; field.alpha=.5; field.tag=7322;
         UIImageView *iv=[[UIImageView alloc]init]; iv.contentMode=UIViewContentModeScaleAspectFill; iv.clipsToBounds=YES; iv.tag=7319; [field addSubview:iv];
+        objc_setAssociatedObject(field,&kFieldImageKey,iv,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if(!UIAccessibilityIsReduceMotionEnabled()){
             CABasicAnimation *drift=[CABasicAnimation animationWithKeyPath:@"transform.scale"];
             drift.fromValue=@1.0; drift.toValue=@1.08; drift.duration=24;
@@ -626,10 +688,12 @@ static UIView *YTMUFooterFindCast(UIView *root) {
         objc_setAssociatedObject(self.view,kField,field,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if(field.superview!=fieldHost)[fieldHost insertSubview:field atIndex:0];
-    else if(!mergedUp&&fieldHost.subviews.firstObject!=field)[fieldHost sendSubviewToBack:field];
+    else if(fieldHost.subviews.firstObject!=field)[fieldHost sendSubviewToBack:field];
     YTMUSetFrame(field,fieldHost.bounds);
-    if(!mergedUp)YTMUSetHidden(field,!art);
-    UIImageView *fieldImage=(UIImageView*)[field viewWithTag:7319];
+    YTMUSetHidden(field,!art);
+    // Cached image view, never viewWithTag: in layout (the tag search
+    // also matched the theme backdrop's artwork view, same tag 7319).
+    UIImageView *fieldImage=objc_getAssociatedObject(field,&kFieldImageKey);
     if(fieldImage){YTMUSetFrame(fieldImage,field.bounds);UIImage *srcArt=objc_getAssociatedObject(fieldImage,&kFieldArtKey);if(srcArt!=art){objc_setAssociatedObject(fieldImage,&kFieldArtKey,art,OBJC_ASSOCIATION_RETAIN_NONATOMIC);fieldImage.image=art?YTMUBlurredArtwork(art):nil;}}
     for(CALayer *layer in field.layer.sublayers){ if([layer.name isEqualToString:@"ytmuFieldGradient"]&&!CGRectEqualToRect(layer.frame,field.bounds)) layer.frame=field.bounds; }
     // Level-driven spectrum strip along the field's bottom edge. Heights
@@ -650,11 +714,14 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             [strip addSubview:bar];
         }
         objc_setAssociatedObject(field, &kSpectrumKey, strip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (!UIAccessibilityIsReduceMotionEnabled()) {
-            CADisplayLink *link = [CADisplayLink displayLinkWithTarget:self selector:@selector(ytmu_spectrumTick:)];
-            [link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
-            objc_setAssociatedObject(self.view, &kSpectrumLinkKey, link, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
+    }
+    // Link lives/dies with player visibility (teardown invalidates
+    // it); recreate on return even though the strip itself persists.
+    if (!UIAccessibilityIsReduceMotionEnabled() &&
+        !objc_getAssociatedObject(self.view, &kSpectrumLinkKey)) {
+        CADisplayLink *link = [CADisplayLink displayLinkWithTarget:self selector:@selector(ytmu_spectrumTick:)];
+        [link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+        objc_setAssociatedObject(self.view, &kSpectrumLinkKey, link, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     // The strip stays anchored to the NPVC strip's bottom edge (now in
     // host coordinates), not the full-bleed field's bottom, or it would
@@ -974,9 +1041,9 @@ static UIView *YTMUFooterFindCast(UIView *root) {
                 if (u == micBar) continue;
                 if ([u isKindOfClass:[UILabel class]]) {
                     UILabel *l = (UILabel *)u;
-                    if (l.text.length && l.font.pointSize >= 17 &&
-                        CGRectGetWidth(l.bounds) >= 60 &&
-                        CGRectGetHeight(l.bounds) <= 44) {
+                    if (l.text.length && l.font.pointSize >= 16 &&
+                        CGRectGetWidth(l.bounds) >= 48 &&
+                        CGRectGetHeight(l.bounds) <= 48) {
                         [cands addObject:l];
                         CGFloat y = CGRectGetMinY([l convertRect:l.bounds toView:self]);
                         if (!seed || l.font.pointSize > seed.font.pointSize ||
@@ -1014,7 +1081,12 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             if (limit > 96) {
                 for (UILabel *l in copies) {
                     [l.layer removeAllAnimations];
-                    if (l != title) YTMUSetHidden(l,YES);
+                    // Alpha as well as hidden: YT's marquee restart
+                    // unhides its copies between our layout passes,
+                    // which resurrected the duplicate (video 0-1.7s
+                    // doubled title); it does not reset alpha.
+                    if (l != title) { YTMUSetHidden(l,YES); YTMUSetAlpha(l,0); }
+                    else YTMUSetAlpha(l,1);
                 }
                 // Marquee animation may live on a title-only ancestor
                 // (container transform/center). Kill it there too;
@@ -1075,6 +1147,30 @@ static UIView *YTMUFooterFindCast(UIView *root) {
                                            toView:container.superview]);
                     }
                 }
+            }
+        }
+        // The marquee can start (or restart on a song change) after
+        // the last layout pass of this strip -- layer animations do
+        // not dirty layout -- leaving both copies scrolling until
+        // something else forces a pass (the morph did, which is why
+        // the title was single again after closing lyrics). One
+        // deferred re-check per title text: if a duplicate is
+        // visible then, relayout once and the clamp above lands.
+        if (CGRectGetWidth(self.bounds) >= 300) {
+            NSString *seen = objc_getAssociatedObject(self, &kTitleRetryKey);
+            NSString *nowText = title ? title.text : @"<none>";
+            if (![seen isEqualToString:nowText]) {
+                objc_setAssociatedObject(self, &kTitleRetryKey,
+                    nowText, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                __weak UIView *weakSelf = self;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                    (int64_t)(0.6 * NSEC_PER_SEC)),
+                    dispatch_get_main_queue(), ^{
+                        UIView *s = weakSelf;
+                        if (s && s.window &&
+                            !YTMUMergedLyricsPresent(s))
+                            [s setNeedsLayout];
+                    });
             }
         }
         if (micBar && !micBar.hidden && CGRectGetWidth(self.bounds) >= 300) {

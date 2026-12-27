@@ -93,6 +93,58 @@ static NSInteger YTMUThemeSourceRank(UIView *view) {
     }
     return -1;
 }
+// Cover art only -- never a glyph. The pause button's image view lives
+// inside YTMMiniPlayerView (rank 1) and the transport overlay can sit
+// inside the carousel cell (rank 2), so ancestry alone published the
+// pause glyph as "artwork": it passed the old 24pt floor, the new-image
+// pointer reset the rank race, and every backdrop (player field, home
+// wash) then wore two giant bars. Same family as the original black
+// pause bars. A real cover is large, near-square or 16:9, drawn
+// AspectFill/Fit, and never a template/symbol image inside a control.
+static BOOL YTMUThemeImageIsCoverArt(UIImageView *view, UIImage *image,
+                                     NSInteger rank) {
+    if (!view || !image || rank < 1) return NO;
+    if (image.renderingMode == UIImageRenderingModeAlwaysTemplate)
+        return NO;
+    if (@available(iOS 13.0, *)) {
+        if (image.isSymbolImage) return NO;
+    }
+    // Glyphs are centred in their button; cover art fills/fits its mount.
+    if (view.contentMode == UIViewContentModeCenter) return NO;
+    // No button/control/transport/overlay ancestor between the image
+    // view and its rank ancestor (the cell / mini bar themselves are
+    // not controls and end the walk).
+    for (UIView *v = view.superview; v; v = v.superview) {
+        NSString *name = NSStringFromClass(v.class);
+        if ([name isEqualToString:@"YTMPlayerCarouselCell"] ||
+            [name isEqualToString:@"YTMMiniPlayerView"]) break;
+        if ([v isKindOfClass:[UIControl class]]) return NO;
+        if ([name containsString:@"Button"] ||
+            [name containsString:@"Controls"] ||
+            [name containsString:@"Transport"] ||
+            [name containsString:@"Overlay"]) return NO;
+    }
+    // Image geometry: point size and pixel size both. The mini thumb
+    // is a 40pt image (120px at 3x); a transport glyph is <=32pt on
+    // its short side (SF pause.fill at 44pt font is ~33x44) and a
+    // stock icon asset is smaller still.
+    CGFloat iw = image.size.width, ih = image.size.height;
+    if (iw < 36 || ih < 36) return NO;
+    CGFloat aspect = iw / MAX(1.0, ih);
+    if (aspect < 0.75 || aspect > 1.9) return NO;
+    CGImageRef cg = image.CGImage;
+    if (!cg) return NO;
+    if (CGImageGetWidth(cg) < 72 || CGImageGetHeight(cg) < 72) return NO;
+    // View geometry: the carousel mount is >=240pt, the mini tile
+    // 36-56pt. A glyph's image view is button-sized.
+    CGFloat vw = CGRectGetWidth(view.bounds);
+    CGFloat vh = CGRectGetHeight(view.bounds);
+    if (rank >= 2) return vw >= 120 && vh >= 120;
+    // Mini mount can be a 48x27 landscape box (dump-verified), so the
+    // short side floor is 24; the button-ancestor + Center-mode +
+    // template checks above are what actually exclude the glyph.
+    return vw >= 24 && vh >= 24 && vw <= 90 && vh <= 90;
+}
 // A hidden or offscreen image view must never repaint the visible player.
 static BOOL YTMUThemeViewVisible(UIView *view) {
     if (!view.window || view.hidden || view.alpha < 0.05) return NO;
@@ -118,14 +170,15 @@ static UIColor *YTMUColor(UIColor *color, CGFloat saturation, CGFloat brightness
 }
 static void YTMUPublishTheme(UIImage *image, NSInteger sourceRank) {
     if (sourceRank < 1) return;
-    // 24pt, not 80: the mini player's thumbnail is a 40pt image (YT loads it at
+    // 36pt, not 80: the mini player's thumbnail is a 40pt image (YT loads it at
     // screen scale, so UIImage.size is 40 points, not 120) and it is the ONLY
     // artwork on screen while the user browses the home tab. The old 80pt
     // floor threw it away, so YTMUPrimaryColor stayed nil everywhere except
     // the open full player -- which is exactly why the full player was tinted
-    // and the whole app was not. The ancestor check below, not the size, is
-    // what keeps this to real cover art.
-    if (!image || image.size.width < 24 || image.size.height < 24) return;
+    // and the whole app was not. The 24pt floor that replaced it let the
+    // pause glyph through (see YTMUThemeImageIsCoverArt, which is the real
+    // gate; this is only its cheap pre-check).
+    if (!image || image.size.width < 36 || image.size.height < 36) return;
     // This runs from a %hook on UIImageView -setImage:, so it is on the path of
     // EVERY image the app ever sets. Three reasons to bail before the bitmap
     // draw: both theme switches are off (the only reader, YTMUApplyTheme,
@@ -213,19 +266,43 @@ static void YTMUApplyTheme(UIView *host, BOOL wholeApp) {
     // yet" and is replaced a frame later by the real one.
     UIColor *p=YTMUPrimaryColor?:[UIColor colorWithWhite:.11 alpha:1];
     UIColor *s=YTMUSecondaryColor?:[UIColor colorWithWhite:.02 alpha:1];
-    gradient.frame=host.bounds; gradient.startPoint=CGPointMake(.15,0); gradient.endPoint=CGPointMake(.85,1);
+    // Value-changed only: this runs from viewDidLayoutSubviews, and
+    // unconditional frame/colors/locations/background writes dirty-mark
+    // the host and re-enter layout every pass (flash + watchdog class).
+    if (!CGRectEqualToRect(gradient.frame, host.bounds))
+        gradient.frame=host.bounds;
+    if (!CGPointEqualToPoint(gradient.startPoint, CGPointMake(.15,0)))
+        gradient.startPoint=CGPointMake(.15,0);
+    if (!CGPointEqualToPoint(gradient.endPoint, CGPointMake(.85,1)))
+        gradient.endPoint=CGPointMake(.85,1);
+    NSArray *colors;
+    UIColor *hostColor;
     if (YTMULightThemeActive()) {
         // System colors resolve to light/dark on the actual trait change;
         // our song-tinted stops below stay the choice for dark theme.
-        gradient.colors=@[(id)[UIColor systemBackgroundColor].CGColor,
-                          (id)[UIColor secondarySystemBackgroundColor].CGColor,
-                          (id)[UIColor tertiarySystemBackgroundColor].CGColor];
-        host.backgroundColor=[UIColor systemBackgroundColor];
+        colors=@[(id)[UIColor systemBackgroundColor].CGColor,
+                 (id)[UIColor secondarySystemBackgroundColor].CGColor,
+                 (id)[UIColor tertiarySystemBackgroundColor].CGColor];
+        hostColor=[UIColor systemBackgroundColor];
     } else {
-        gradient.colors=@[(id)[p colorWithAlphaComponent:(wholeApp?.52:.82)].CGColor,(id)[s colorWithAlphaComponent:.96].CGColor,(id)UIColor.blackColor.CGColor];
-        host.backgroundColor=UIColor.blackColor;
+        colors=@[(id)[p colorWithAlphaComponent:(wholeApp?.52:.82)].CGColor,(id)[s colorWithAlphaComponent:.96].CGColor,(id)UIColor.blackColor.CGColor];
+        hostColor=UIColor.blackColor;
     }
-    gradient.locations=wholeApp?@[@0,@.46,@1]:@[@0,@.62,@1];
+    BOOL colorsSame = gradient.colors.count == colors.count;
+    if (colorsSame) {
+        for (NSUInteger i = 0; i < colors.count; i++) {
+            if (!CGColorEqualToColor((CGColorRef)gradient.colors[i],
+                                     (CGColorRef)colors[i])) {
+                colorsSame = NO; break;
+            }
+        }
+    }
+    if (!colorsSame) gradient.colors=colors;
+    if (![host.backgroundColor isEqual:hostColor])
+        host.backgroundColor=hostColor;
+    NSArray *locations=wholeApp?@[@0,@.46,@1]:@[@0,@.62,@1];
+    if (![gradient.locations isEqual:locations])
+        gradient.locations=locations;
     CGFloat r = 0, g = 0, b = 0;
     [YTMURawArtworkAverage getRed:&r green:&g blue:&b alpha:NULL];
     BOOL light = YTMURawArtworkAverage && (0.299 * r + 0.587 * g + 0.114 * b) > .55;
@@ -260,16 +337,23 @@ static void YTMUStyleLyricsEntries(UIView *root) {
     // A cell image set before layout (or before the view joins a window) used
     // to publish immediately. Defer one main-queue turn, then re-check
     // visibility and the page geometry -- never publish on "unknown".
-    if (!YTMUThemeViewVisible(self) || !YTMUCarouselPageJudged(self)) {
+    // An unsized view defers too: the cover-art gate reads view bounds,
+    // and a 0x0 mount must not fail (or pass) it on missing geometry.
+    if (!YTMUThemeViewVisible(self) || !YTMUCarouselPageJudged(self) ||
+        CGRectIsEmpty(self.bounds)) {
         __weak typeof(self) weakSelf = self;
         dispatch_async(dispatch_get_main_queue(), ^{
             typeof(self) strongSelf = weakSelf;
             if (!strongSelf || !YTMUThemeViewVisible(strongSelf)) return;
+            if (strongSelf.image != image) return;
             NSInteger deferredRank = YTMUThemeSourceRank(strongSelf);
-            if (deferredRank >= 1) YTMUPublishTheme(image, deferredRank);
+            if (deferredRank >= 1 &&
+                YTMUThemeImageIsCoverArt(strongSelf, image, deferredRank))
+                YTMUPublishTheme(image, deferredRank);
         });
         return;
     }
+    if (!YTMUThemeImageIsCoverArt(self, image, rank)) return;
     YTMUPublishTheme(image, rank);
 }
 %end
@@ -297,11 +381,41 @@ static void YTMUStyleLyricsEntries(UIView *root) {
 // even with the backdrop full-bleed. Same exemptions as the V2 player's
 // clearing pass (glyphs, labels, artwork, glass, scrubber subtree, and
 // our own backdrop/field tags stay untouched).
+// Merged lyrics page present as a direct subview of the host (same
+// test FullPlayerLiquidGlassV2 uses). While it is up the morph owns
+// the background and the native chrome's alpha, so this file must
+// neither repaint/remove the player backdrop under it nor clear
+// backgrounds inside it.
+static BOOL YTMUMergedLyricsOnHost(UIView *host) {
+    static Class mergedCls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        mergedCls = NSClassFromString(@"YTMUMergedLyricsView");
+    });
+    if (!mergedCls || !host) return NO;
+    for (UIView *s in host.subviews)
+        if ([s isKindOfClass:mergedCls]) return YES;
+    return NO;
+}
 static void YTMUClearPlayerHost(UIView *root, NSInteger depth) {
     if (!root || depth > 7) return;
+    static Class mergedCls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        mergedCls = NSClassFromString(@"YTMUMergedLyricsView");
+    });
     for (UIView *v in root.subviews) {
         NSString *n = NSStringFromClass(v.class);
-        if ((v.tag >= 7318 && v.tag <= 7321) || v.tag == 8577) continue;
+        // NEVER descend into the merged lyrics page: its seek
+        // track/fill/knob, glass containers and dark overlay are
+        // plain UIViews, and clearing them here (every NPVC layout
+        // pass, no merged guard) is why the lyrics seek bar was a
+        // hollow ring with no track/fill, the transport/utility
+        // glass was invisible, and the backdrop face stayed sharp.
+        if (mergedCls && [v isKindOfClass:mergedCls]) continue;
+        if ((v.tag >= 7318 && v.tag <= 7322) ||
+            (v.tag >= 7360 && v.tag <= 7363) ||
+            v.tag == 8577 || v.tag == 8580) continue;
         if ([n hasPrefix:@"YTMGradientScrim"] || [n hasPrefix:@"YTPlayerView"] ||
             [n hasPrefix:@"MLHAMIO"] || [n hasPrefix:@"YTMVideoOverlay"] ||
             [n hasPrefix:@"MPV"] || [n hasPrefix:@"YTVolumeBar"] ||
@@ -311,8 +425,9 @@ static void YTMUClearPlayerHost(UIView *root, NSInteger depth) {
         BOOL artwork = [v isKindOfClass:[UIImageView class]] && ((UIImageView *)v).image;
         BOOL button = [v isKindOfClass:[UIButton class]] || [n containsString:@"Button"];
         if (!artwork && ![v isKindOfClass:[UILabel class]] && !button) {
-            v.backgroundColor = UIColor.clearColor;
-            v.opaque = NO;
+            if (v.backgroundColor != UIColor.clearColor)
+                v.backgroundColor = UIColor.clearColor;
+            if (v.opaque) v.opaque = NO;
         }
         YTMUClearPlayerHost(v, depth + 1);
     }
@@ -362,6 +477,7 @@ static UIView *YTMUPlayerHost(UIViewController *vc) {
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
     YTMURemoveTheme(YTMUPaintedHost);
+    YTMURemoveTheme(YTMUPlayerHost(self));
     YTMURemoveTheme(self.view);
 }
 - (void)viewDidLayoutSubviews {
@@ -375,6 +491,13 @@ static UIView *YTMUPlayerHost(UIViewController *vc) {
     // it cannot cover the backdrop it now floats on. Falls back to
     // self.view when there is no usable parent (early layout).
     UIView *host = YTMUPlayerHost(self);
+    // Merged lyrics up (opening/open/closing): the morph ramps its own
+    // backdrop over this one, which must stay frozen underneath. The
+    // on-screen test below reads ancestor alpha, and the morph fades
+    // recorded native chrome to 0 -- that used to flip this pass into
+    // YTMURemoveTheme mid-morph (background step/flash at ~2.2s and
+    // on close), then repaint when the alpha crossed back.
+    if (YTMUMergedLyricsOnHost(host)) return;
     // Only while the player is genuinely presented: the strip on screen
     // AND the host a full player surface (not shrunk to the mini rect or
     // parked). Otherwise take the stack down instead of painting it over
@@ -387,8 +510,9 @@ static UIView *YTMUPlayerHost(UIViewController *vc) {
         return;
     }
     if (host != self.view) {
-        self.view.backgroundColor = UIColor.clearColor;
-        self.view.opaque = NO;
+        if (self.view.backgroundColor != UIColor.clearColor)
+            self.view.backgroundColor = UIColor.clearColor;
+        if (self.view.opaque) self.view.opaque = NO;
         YTMUClearPlayerHost(host, 0);
     }
     YTMUApplyTheme(host, NO);

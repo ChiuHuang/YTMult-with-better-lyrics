@@ -9,7 +9,7 @@ static char kBrowseTintKey;
 static void YTMURoundBrowseImages(UIView*root){Class c=NSClassFromString(@"YTImageView");for(UIView*v in root.subviews){if(c&&[v isKindOfClass:c]){CGFloat w=CGRectGetWidth(v.bounds),h=CGRectGetHeight(v.bounds);if(w>=80&&h>=80){CGFloat r=MIN(18,MIN(w,h)*.09);v.layer.cornerRadius=r;v.layer.cornerCurve=kCACornerCurveContinuous;v.layer.masksToBounds=YES;v.layer.borderWidth=.5;v.layer.borderColor=YTMULGGlassBorder(.28).CGColor;}}YTMURoundBrowseImages(v);}}
 @interface YTMBrowseContainerView:UIView@end
 %hook YTMBrowseContainerView
--(void)layoutSubviews{%orig;if(!YTMUHomeV2Enabled())return;self.backgroundColor=UIColor.clearColor;YTMURoundBrowseImages(self);for(UIView*v in self.subviews)if([v isKindOfClass:UIScrollView.class])v.backgroundColor=UIColor.clearColor;
+-(void)layoutSubviews{%orig;if(!YTMUHomeV2Enabled())return;if(self.backgroundColor!=UIColor.clearColor)self.backgroundColor=UIColor.clearColor;YTMURoundBrowseImages(self);for(UIView*v in self.subviews)if([v isKindOfClass:UIScrollView.class]&&v.backgroundColor!=UIColor.clearColor)v.backgroundColor=UIColor.clearColor;
     // Song wash: a translucent tint from the current song painted behind
     // the first scroll view (index 0), so the home tab follows the song
     // color instead of pure black. Created once; color follows the
@@ -20,14 +20,15 @@ static void YTMURoundBrowseImages(UIView*root){Class c=NSClassFromString(@"YTIma
         objc_setAssociatedObject(self,&kBrowseTintKey,wash,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [self insertSubview:wash atIndex:0];
     }
-    wash.frame=self.bounds;
+    if(!CGRectEqualToRect(wash.frame,self.bounds))wash.frame=self.bounds;
     // Backmost every pass: content inserted at index 0 later must not end
     // up under the wash (translucent + touch-transparent, but it would
     // still tint the content above it).
     if(self.subviews.firstObject!=wash)[self sendSubviewToBack:wash];
     UIColor *tint=YTMULGArtworkTint();
-    wash.backgroundColor=tint?[tint colorWithAlphaComponent:.14]:UIColor.clearColor;
-    wash.hidden=!tint;
+    UIColor *washColor=tint?[tint colorWithAlphaComponent:.14]:UIColor.clearColor;
+    if(![wash.backgroundColor isEqual:washColor])wash.backgroundColor=washColor;
+    if(wash.hidden==!!tint)wash.hidden=!tint;
 }
 %end
 @interface YTMChipCloudScrollableChipView:UIView@end

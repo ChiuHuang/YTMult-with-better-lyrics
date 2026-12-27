@@ -11,6 +11,7 @@ static char kMiniGlassKey;
 static char kMiniMovedKey;
 static char kMiniArtKey;
 static char kMiniTopHiddenKey;
+static char kMiniRelayoutKey;
 
 static UIVisualEffectView *YTMUMiniGlass(UIView *host) {
     UIVisualEffectView *glass = objc_getAssociatedObject(host, &kMiniGlassKey);
@@ -24,19 +25,24 @@ static UIVisualEffectView *YTMUMiniGlass(UIView *host) {
         [host insertSubview:glass atIndex:0];
         objc_setAssociatedObject(host, &kMiniGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    glass.frame = CGRectInset(host.bounds, 8, 4);
+    CGRect glassFrame = CGRectInset(host.bounds, 8, 4);
+    if (!CGRectEqualToRect(glass.frame, glassFrame)) glass.frame = glassFrame;
     // NEUTRAL GLASS NOW: the song-derived fill was the third colour pass and
     // still never matched the big player's artwork backdrop (the "color is
     // still wrong" report), so the fill is gone and the blur carries the
     // surface. Border is the same white the artwork ring uses; the dither
     // detail below survives.
-    glass.contentView.backgroundColor = UIColor.clearColor;
+    if (glass.contentView.backgroundColor != UIColor.clearColor)
+        glass.contentView.backgroundColor = UIColor.clearColor;
     // Mint accent (Vitrine's green): the bar border carries the song hue
     // at low alpha instead of plain white, so the mini bar reads as part
     // of the song theme without tinting the whole surface.
     UIColor *accent = YTMULGCurrentArtwork() ? YTMULGArtworkTint() : nil;
-    glass.layer.borderColor = accent ? [accent colorWithAlphaComponent:.45].CGColor
-                                   : [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
+    CGColorRef border = accent ? [accent colorWithAlphaComponent:.45].CGColor
+                               : [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
+    if (!glass.layer.borderColor ||
+        !CGColorEqualToColor(glass.layer.borderColor, border))
+        glass.layer.borderColor = border;
     if(host.subviews.firstObject!=glass)[host sendSubviewToBack:glass];
     YTMULGApplyDither(host, glass, .48);
     return glass;
@@ -89,7 +95,8 @@ static void YTMUMiniTree(UIView *root){
                             }
                         }
                     }
-                    v.hidden=NO;v.alpha=1;loaded.hidden=NO;loaded.alpha=1;
+                    if(v.hidden)v.hidden=NO;if(v.alpha!=1)v.alpha=1;
+                    if(loaded.hidden)loaded.hidden=NO;if(loaded.alpha!=1)loaded.alpha=1;
                     // Shape from the dump (15-43-36:379): the mount is
                     // 48x27 landscape holding a 27pt-tall square cover.
                     // The weird shape was radius math on the wrong box:
@@ -113,7 +120,13 @@ static void YTMUMiniTree(UIView *root){
                         loaded.layer.cornerRadius=7.0/scale;
                         loaded.layer.cornerCurve=kCACornerCurveContinuous;
                         loaded.layer.masksToBounds=YES;
-                        if (loaded.superview==v) loaded.frame=v.bounds;
+                        // Frame in superview coordinates in both
+                        // cases: leaving a non-child loaded view at
+                        // YT's frame kept its circular crop silhouette
+                        // (the disc thumb on home).
+                        CGRect lf=(loaded.superview==v)?v.bounds
+                            :[v convertRect:v.bounds toView:loaded.superview];
+                        if(!CGRectEqualToRect(loaded.frame,lf))loaded.frame=lf;
                     } else {
                         // The mount itself IS the clip (dump: 48x27 at
                         // 16,18.5 inside the 64pt bar, its loaded image
@@ -129,7 +142,7 @@ static void YTMUMiniTree(UIView *root){
                         mf.size=CGSizeMake(side,side);
                         mf.origin.x=16.0;
                         mf.origin.y=barH>0?(barH-side)/2.0:CGRectGetMinY(mf);
-                        v.frame=mf;
+                        if(!CGRectEqualToRect(v.frame,mf))v.frame=mf;
                         v.layer.cornerRadius=7.0;
                         v.layer.cornerCurve=kCACornerCurveContinuous;
                         v.layer.masksToBounds=YES;
@@ -139,8 +152,9 @@ static void YTMUMiniTree(UIView *root){
                         // v.bounds is only correct when it is a direct
                         // child; the old code assigned bounds first and
                         // then converted that wrong rect.
-                        loaded.frame=(loaded.superview==v)?v.bounds
+                        CGRect lf2=(loaded.superview==v)?v.bounds
                             :[v convertRect:v.bounds toView:loaded.superview];
+                        if(!CGRectEqualToRect(loaded.frame,lf2))loaded.frame=lf2;
                         loaded.layer.cornerRadius=7.0;
                         loaded.layer.cornerCurve=kCACornerCurveContinuous;
                         loaded.layer.masksToBounds=YES;
@@ -193,7 +207,8 @@ static void YTMUMiniScrubber(UIView *host) {
         if (CGRectGetWidth(v.bounds) < 100.0) continue;
         // Bottom edge of the bar, 2pt tall; only the GEOMETRY, never the fill.
         CGRect f = v.frame;
-        v.frame = CGRectMake(CGRectGetMinX(f), CGRectGetHeight(host.bounds) - 2.0, CGRectGetWidth(f), 2.0);
+        CGRect nf = CGRectMake(CGRectGetMinX(f), CGRectGetHeight(host.bounds) - 2.0, CGRectGetWidth(f), 2.0);
+        if (!CGRectEqualToRect(f, nf)) v.frame = nf;
     }
 }
 
@@ -232,7 +247,12 @@ static void YTMUMiniClampLabels(UIView *host){
             for (UIView *a = l.superview; a && a != host; a = a.superview) {
                 if ([a isKindOfClass:[UIControl class]]) { inControl = YES; break; }
             }
-            if (!inControl && l.text.length && CGRectGetWidth(l.bounds) >= 60.0) {
+            // Width >= 20, not 60: the artist label ("chiyo") is
+            // narrower than 60pt and was excluded from the vertical
+            // clamp, so it alone ran under the bar's bottom edge and
+            // was clipped by the tab bar on home.
+            if (!inControl && l.text.length && CGRectGetWidth(l.bounds) >= 20.0 &&
+                l.font.pointSize >= 11.0) {
                 [labels addObject:l];
                 // Frame is in superview coordinates; measure in host
                 // coordinates (labels nest inside the swipe pages).
@@ -287,7 +307,14 @@ static void YTMUMiniClampLabels(UIView *host){
 - (void)didMoveToWindow{%orig;if(!self.window)objc_setAssociatedObject(self,&kMiniMovedKey,@NO,OBJC_ASSOCIATION_RETAIN_NONATOMIC);if(!YTMUMiniEnabled())return;self.clipsToBounds=NO;(void)YTMUMiniGlass(self);self.layer.shadowColor=UIColor.blackColor.CGColor;self.layer.shadowOpacity=.25;self.layer.shadowRadius=13;self.layer.shadowOffset=CGSizeMake(0,6);YTMUMiniTopVisibility(self);}
 - (void)layoutSubviews{
     %orig;if(!YTMUMiniEnabled())return;self.clipsToBounds=NO;(void)YTMUMiniGlass(self);YTMUMiniClearBg(self);YTMUMiniTree(self);YTMUMiniScrubber(self);YTMUMiniClampLabels(self);YTMUMiniTopVisibility(self);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{YTMUMiniClearBg(self);YTMUMiniTree(self);YTMUMiniScrubber(self);YTMUMiniClampLabels(self);});
+    // One deferred re-assert at a time: scheduling this on EVERY
+    // layout pass stacked dozens of late mutation blocks that kept
+    // rewriting frames/alpha after the bar had settled (jump/flash
+    // on home after the exit morph).
+    if(![objc_getAssociatedObject(self,&kMiniRelayoutKey)boolValue]){
+        objc_setAssociatedObject(self,&kMiniRelayoutKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.35*NSEC_PER_SEC)),dispatch_get_main_queue(),^{objc_setAssociatedObject(self,&kMiniRelayoutKey,@NO,OBJC_ASSOCIATION_RETAIN_NONATOMIC);if(!self.window)return;YTMUMiniClearBg(self);YTMUMiniTree(self);YTMUMiniScrubber(self);YTMUMiniClampLabels(self);});
+    }
     // Fold/fade-back morph: the bar rises from ~12% smaller and half alpha
     // when it returns to the window (mini player reappearing after the full
     // player dismissed, or first launch). One shot per window entry; the

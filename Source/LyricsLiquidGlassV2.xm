@@ -112,8 +112,11 @@ static void YTMULGSetClearIfNeeded(UIView *v) {
 // video). The wash (LyricsSheet YTMUBgOverlayColor) evens what remains.
 if(self.blurView.alpha!=1.0)self.blurView.alpha=1.0;YTMULGSetFrameIfChanged(self.darkOverlay,self.view.bounds);
 // Dither down from .48: the sage/red speckle was visible texture over
-// the lyrics, not anti-banding.
-YTMULGApplyDither(self.view,self.darkOverlay,.16);
+// the lyrics, not anti-banding. Only over a real overlay in the
+// hierarchy -- applying it against a detached overlay reorders the
+// backdrop stack on every layout pass.
+if(self.darkOverlay&&self.darkOverlay.superview==self.view)
+    YTMULGApplyDither(self.view,self.darkOverlay,.16);
 // One continuous backdrop behind header and lyrics: no separate header
 // band. The artwork/blur/wash already span view.bounds; make sure the
 // table header and the merged panels never paint their own background

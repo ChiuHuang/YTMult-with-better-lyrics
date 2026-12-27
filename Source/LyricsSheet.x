@@ -3181,6 +3181,14 @@ static NSString *YTMUFormatTime(CGFloat seconds) {
     NSInteger total = (NSInteger)seconds;
     return [NSString stringWithFormat:@"%ld:%02ld", (long)(total / 60), (long)(total % 60)];
 }
+// Total duration rounds, elapsed floors: the native player shows
+// 2:01 for a 120.6s track while truncating the same
+// currentVideoTotalMediaTime here showed 2:00 on the lyrics page.
+static NSString *YTMUFormatTotalTime(CGFloat seconds) {
+    if (!(seconds > 0)) return @"0:00";
+    NSInteger total = (NSInteger)lround(seconds);
+    return [NSString stringWithFormat:@"%ld:%02ld", (long)(total / 60), (long)(total % 60)];
+}
 static void YTMUUpdateProgressViews(UIView *track, UIView *fill, UIView *knob,
                                     UILabel *elapsed, UILabel *total) {
     if (!track || !fill) return;
@@ -3201,7 +3209,7 @@ static void YTMUUpdateProgressViews(UIView *track, UIView *fill, UIView *knob,
         if (![elapsed.text isEqualToString:et]) elapsed.text = et;
     }
     if (total) {
-        NSString *tt = YTMUFormatTime(totalTime);
+        NSString *tt = YTMUFormatTotalTime(totalTime);
         if (![total.text isEqualToString:tt]) total.text = tt;
     }
     if (knob) {
@@ -3225,8 +3233,8 @@ static void YTMUApplySeekColors(UIView *track, UIView *fill, UIView *knob,
     // hollow ring detached from any track; the elapsed time took
     // the same grey accent and vanished with it.
     UIColor *accent = YTMUChromeAccent(0.30, refView);
-    if (track && ![track.backgroundColor isEqual:YTMULyricInk(0.38, 0.30, refView)])
-        track.backgroundColor = YTMULyricInk(0.38, 0.30, refView);
+    if (track && ![track.backgroundColor isEqual:YTMULyricInk(0.45, 0.35, refView)])
+        track.backgroundColor = YTMULyricInk(0.45, 0.35, refView);
     if (fill && ![fill.backgroundColor isEqual:accent])
         fill.backgroundColor = accent;
     if (knob && ![knob.backgroundColor isEqual:YTMULyricInk(1.0, 1.0, refView)])
@@ -3344,8 +3352,21 @@ static BOOL YTMUTryTapPlayPauseIn(UIView *view, NSInteger depth) {
     if ([view isKindOfClass:[UIControl class]]) {
         NSString *label = view.accessibilityLabel.lowercaseString ?: @"";
         NSString *ident = view.accessibilityIdentifier.lowercaseString ?: @"";
-        if ([label containsString:@"pause"] || [label containsString:@"play"] ||
-            [ident containsString:@"pause"] || [ident containsString:@"play"]) {
+        // Never forward to our own controls: the merged/landscape play
+        // buttons are labelled "Play or pause" and sit inside the scanned
+        // now-playing hierarchy, and their handlers call back into
+        // YTMUTransportPlayPause -- matching one here would re-enter this
+        // scan (unbounded when every player/VC selector is missing).
+        BOOL ours = NO;
+        for (id target in [(UIControl *)view allTargets]) {
+            if ([NSStringFromClass([target class]) hasPrefix:@"YTMU"]) {
+                ours = YES;
+                break;
+            }
+        }
+        if (!ours &&
+            ([label containsString:@"pause"] || [label containsString:@"play"] ||
+             [ident containsString:@"pause"] || [ident containsString:@"play"])) {
             [(UIControl *)view sendActionsForControlEvents:UIControlEventTouchUpInside];
             return YES;
         }
@@ -3819,15 +3840,33 @@ static void YTMURecordHostChromeForLyrics(UIView *surface, UIView *host) {
     if (!surface || !host) return;
     NSMutableDictionary *state = YTMUMorphState(surface, YES);
     if (state[@"hiddenChrome"]) return;
+    // Every native chrome piece that would otherwise stay at full
+    // alpha under the semi-transparent morph backdrop and ghost
+    // through it: header bar, seek/time control, Sing mic bar and
+    // the player volume pill, not just overlay/controls/footer.
+    // Title/artist/cover are NOT here: they swap-hide at the frame
+    // the merged thumb/title/artist land on their frames.
     NSSet *names = [NSSet setWithObjects:@"YTMVideoOverlayView",
-                    @"YTDoubleTapToSeekView", @"YTMPlayerControlsView", nil];
+                    @"YTDoubleTapToSeekView", @"YTMPlayerControlsView",
+                    @"YTMPlayerHeaderView", @"YTMTimeControl",
+                    @"YTMUVocalSeparationBar", nil];
     NSMutableArray *recorded = [NSMutableArray array];
     NSMutableArray *stack = [NSMutableArray arrayWithObject:host];
     NSInteger visits = 0;
     while (stack.count && visits++ < 6000) {
         UIView *u = stack.lastObject; [stack removeLastObject];
         if (u == surface) continue;              // never descend into our page
-        if ([names containsObject:NSStringFromClass(u.class)] || u.tag == 7360) {
+        BOOL volumePill = NO;
+        if (u != host && CGRectGetHeight(u.bounds) > 0 &&
+            CGRectGetHeight(u.bounds) <= 50) {
+            for (UIView *sv in u.subviews)
+                if ([sv isKindOfClass:[MPVolumeView class]]) {
+                    volumePill = YES;
+                    break;
+                }
+        }
+        if ([names containsObject:NSStringFromClass(u.class)] ||
+            u.tag == 7360 || volumePill) {
             [recorded addObject:@{@"view": u, @"hidden": @(u.hidden),
                                    @"alpha": @(u.alpha)}];
             continue;                            // children go with the parent
@@ -4018,9 +4057,11 @@ static void YTMURestoreNativeViewsForLyrics(id surface) {
 // shared-element start/end points for the header morph.
 static void YTMUFindNativeTitleArtist(UIView *host, UIView *skip,
                                       CGRect coverFrame,
-                                      UILabel **outTitle, UILabel **outArtist) {
+                                      UILabel **outTitle, UILabel **outArtist,
+                                      NSArray<UILabel *> **outTitleCopies) {
     if (outTitle) *outTitle = nil;
     if (outArtist) *outArtist = nil;
+    if (outTitleCopies) *outTitleCopies = nil;
     if (!host || CGRectIsEmpty(coverFrame)) return;
     CGFloat bandTop = CGRectGetMaxY(coverFrame) - 4;
     CGFloat bandBottom = bandTop + 110;
@@ -4058,6 +4099,22 @@ static void YTMUFindNativeTitleArtist(UIView *host, UIView *skip,
     }];
     NSDictionary *titleEntry = found.firstObject;
     if (outTitle && titleEntry) *outTitle = titleEntry[@"label"];
+    if (outTitleCopies && titleEntry) {
+        // The native title is a marquee with two label copies; the
+        // morph must swap-hide BOTH or the unhidden copy scrolls
+        // through the backdrop for the whole transition.
+        NSMutableArray<UILabel *> *copies = [NSMutableArray array];
+        for (NSDictionary *d in found) {
+            UILabel *lbl = d[@"label"];
+            if ([lbl.text isEqualToString:((UILabel *)titleEntry[@"label"]).text] &&
+                fabs([d[@"size"] doubleValue] -
+                     [titleEntry[@"size"] doubleValue]) <= .5 &&
+                fabs([d[@"y"] doubleValue] -
+                     [titleEntry[@"y"] doubleValue]) <= 6)
+                [copies addObject:lbl];
+        }
+        *outTitleCopies = copies;
+    }
     if (outArtist && titleEntry) {
         CGFloat titleY = [titleEntry[@"y"] doubleValue];
         NSDictionary *best = nil;
@@ -4110,6 +4167,7 @@ static void YTMUFindNativeTitleArtist(UIView *host, UIView *skip,
             coverFrame:(CGRect)coverFrame
            nativeTitle:(UILabel *)nativeTitle
           nativeArtist:(UILabel *)nativeArtist
+           titleCopies:(NSArray<UILabel *> *)titleCopies
                videoID:(NSString *)videoID;
 - (void)ytmu_closeAnimated:(BOOL)animated;
 - (void)ytmu_forceDetach;
@@ -4571,7 +4629,13 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     glass.layer.shadowOffset = CGSizeMake(0, 4);
     glass.backgroundColor = YTMUSongGlassFill(0.28);
     glass.layer.borderColor = YTMUSongGlassBorder(0.38).CGColor;
-    [self insertSubview:glass atIndex:0];
+    // Above the backdrop stack, below every control: index 0 put
+    // the glass UNDER the opaque artwork/blur/overlay, so no pill
+    // or capsule ever rendered (utility row floated bare).
+    if (self.darkOverlay)
+        [self insertSubview:glass aboveSubview:self.darkOverlay];
+    else
+        [self addSubview:glass];
     return glass;
 }
 
@@ -4584,6 +4648,19 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
 - (NSArray<UIView *> *)ytmu_backdropViews {
     return YTMUBackdropViews(self.artworkImageView, self.blurView,
                              self.darkOverlay, self.songTintView);
+}
+// The layers that actually ramp during the morph. Artwork+blur stay
+// at alpha 1 for the whole transition: ramping all four together
+// meant at alpha .5 the sharp cover showed through a half-strength
+// blur -- the recognisable giant face flashing over the player
+// backdrop at ~2.0-2.2s and on close. Blurred artwork over the
+// player's own blurred field is a near-identical composite, so it
+// can swap instantly; only the scrim/tint crossfade.
+- (NSArray<UIView *> *)ytmu_backdropRampViews {
+    NSMutableArray *views = [NSMutableArray array];
+    if (self.darkOverlay) [views addObject:self.darkOverlay];
+    if (self.songTintView) [views addObject:self.songTintView];
+    return views;
 }
 
 - (void)ytmu_refreshInk {
@@ -4703,7 +4780,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
                           CGRectMake(margin, coverY, coverS, coverS));
     CGFloat infoX = margin + coverS + 14;
     CGFloat infoY = coverY + 8;
-    CGFloat headerBtn = 40, headerGap = 8;
+    CGFloat headerBtn = 36, headerGap = 4;
     CGFloat titleW = MAX(0., W - infoX - margin - headerBtn * 2 - headerGap);
     YTMUSetFrameIfChanged(self.titleLabel,
                           CGRectMake(infoX, infoY, titleW, 26));
@@ -4735,7 +4812,10 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
         CGRectMake(btnX0 + iconS + tGap + playD + tGap, transY, iconS, iconS));
 
     CGFloat trackW = W - margin * 2;
-    CGFloat trackY = transY - 34;
+    // 8pt lower than the old transY-34: the merged seek sat ~15pt
+    // above the native seek, so the bar visibly jumped up on open
+    // and down on close. Times end right at the transport top.
+    CGFloat trackY = transY - 26;
     CGFloat timesY = trackY + 10;
     // Elapsed left edge = track start, total right edge = track end.
     YTMUSetFrameIfChanged(self.elapsedLabel,
@@ -4840,8 +4920,11 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     CGFloat tableH = MAX(0., (utilY - 10) - tableTop);
     YTMUSetFrameIfChanged(self.tableView,
                           CGRectMake(0, tableTop, W, tableH));
-    CGFloat chromeH = H - utilY;
-    UIEdgeInsets insets = UIEdgeInsetsMake(32, 0, chromeH + 12, 0);
+    // The table frame already ends above the utility pill, so the
+    // bottom inset only needs tail room for the last lines; the
+    // old full-chrome-height inset let the list overscroll a whole
+    // chrome stack past its end into blank backdrop.
+    UIEdgeInsets insets = UIEdgeInsetsMake(32, 0, 48, 0);
     if (!UIEdgeInsetsEqualToEdgeInsets(self.tableView.contentInset, insets)) {
         self.tableView.contentInset = insets;
         self.tableView.scrollIndicatorInsets = insets;
@@ -4864,9 +4947,15 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     if (below && glass.superview == self) {
         NSUInteger glassIndex = [self.subviews indexOfObject:glass];
         NSUInteger belowIndex = [self.subviews indexOfObject:below];
+        NSUInteger backdropIndex =
+            [self.subviews indexOfObject:self.darkOverlay];
         if (glassIndex != NSNotFound && belowIndex != NSNotFound &&
             glassIndex > belowIndex)
             [self insertSubview:glass belowSubview:below];
+        else if (glassIndex != NSNotFound &&
+                 backdropIndex != NSNotFound &&
+                 glassIndex < backdropIndex)
+            [self insertSubview:glass aboveSubview:self.darkOverlay];
     }
 }
 
@@ -4949,6 +5038,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
             coverFrame:(CGRect)coverFrame
            nativeTitle:(UILabel *)nativeTitle
           nativeArtist:(UILabel *)nativeArtist
+           titleCopies:(NSArray<UILabel *> *)titleCopies
                videoID:(NSString *)videoID {
     self.frame = host.bounds;
     self.autoresizingMask =
@@ -5010,6 +5100,8 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     if (reduceMotion) {
         NSMutableArray *nativeViews = [NSMutableArray array];
         if (nativeTitle) [nativeViews addObject:nativeTitle];
+        for (UILabel *copy in titleCopies)
+            if (copy != nativeTitle) [nativeViews addObject:copy];
         if (nativeArtist) [nativeViews addObject:nativeArtist];
         if (state[@"nativeCoverView"]) [nativeViews addObject:state[@"nativeCoverView"]];
         YTMUHideNativeViewsForLyrics(self, nativeViews);
@@ -5039,7 +5131,9 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
                         !CGRectIsEmpty(artistNative);
 
     // Initial state of the REAL subviews.
-    for (UIView *v in [self ytmu_backdropViews]) v.alpha = 0;
+    self.artworkImageView.alpha = self.artworkImageView.image ? 1 : 0;
+    self.blurView.alpha = self.artworkImageView.image ? 1 : 0;
+    for (UIView *v in [self ytmu_backdropRampViews]) v.alpha = 0;
     NSArray<UIView *> *chrome = [self ytmu_chromeViews];
     NSMutableArray *chromeAlphas = [NSMutableArray array];
     for (UIView *v in chrome) {
@@ -5083,6 +5177,8 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     // else native hides -- overlay/controls/footer fade in place.
     NSMutableArray *nativeViews = [NSMutableArray array];
     if (travelTitle) [nativeViews addObject:nativeTitle];
+    for (UILabel *copy in titleCopies)
+        if (copy != nativeTitle) [nativeViews addObject:copy];
     if (travelArtist) [nativeViews addObject:nativeArtist];
     if (travelCover && state[@"nativeCoverView"])
         [nativeViews addObject:state[@"nativeCoverView"]];
@@ -5270,7 +5366,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
                             onNativeFrame:artistNative scale:artistScale];
             else
                 weakSelf.artistLabel.alpha = 0;
-            for (UIView *v in [weakSelf ytmu_backdropViews]) v.alpha = 0;
+            for (UIView *v in [weakSelf ytmu_backdropRampViews]) v.alpha = 0;
             weakSelf.tableView.alpha = 0;
             weakSelf.emptyLabel.alpha = 0;
             weakSelf.tableView.transform = CGAffineTransformConcat(
@@ -5797,6 +5893,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
         [self.tableView reloadData];
     }
     [self ytmu_updateEmptyState];
+    [self ytmu_refreshProviderLabel];
     sendDebugLog([NSString stringWithFormat:
         @"[MUSIC] merged view lyrics applied rows=%lu synced=%d",
         (unsigned long)newLyrics.count, self.isSynced]);
@@ -5944,7 +6041,14 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
         BOOL like = !dislike &&
             ([label isEqualToString:@"like"] || [ident containsString:@"like"] ||
              [label isEqualToString:@"喜歡"] || [label isEqualToString:@"已喜歡"]);
-        if (like && v.gestureRecognizers.count) { likeSegment = v; break; }
+        // Identity exclusion: our own like button is labelled "Like" and
+        // lives inside the scanned hierarchy; forwarding to it (or to any
+        // of our controls) would re-enter ytmu_likeTapped:. The native
+        // chip is matched by elimination, never by being ours. (Not a
+        // whole-subtree prune: the morph may reparent native chrome into
+        // this view, and that chip must stay findable.)
+        if (like && v != self.likeButton && v != self.providerButton &&
+            v.gestureRecognizers.count) { likeSegment = v; break; }
         for (UIView *sub in v.subviews) [stack addObject:sub];
     }
     if (!likeSegment) {
@@ -5957,7 +6061,8 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
         for (id pair in targets) {
             id target = nil;
             @try { target = [pair valueForKey:@"_target"]; } @catch (__unused id e) {}
-            if (target && [target respondsToSelector:@selector(handleTap)]) {
+            if (target && target != self &&
+                [target respondsToSelector:@selector(handleTap)]) {
                 sendDebugLog([NSString stringWithFormat:
                     @"[MUSIC] like: forwarding native ELM tap via %@",
                     NSStringFromClass([target class])]);
@@ -5970,10 +6075,16 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     return NO;
 }
 - (void)ytmu_likeTapped:(UIButton *)sender {
+    // Reentrancy guard: the forwarded native handleTap must never be able
+    // to synchronously re-tap this button and toggle/forward again.
+    static BOOL s_likeTapInFlight = NO;
+    if (s_likeTapInFlight) return;
+    s_likeTapInFlight = YES;
     self.liked = !self.liked;
     [self ytmu_setPersistedLiked:self.liked forVideo:self.videoID];
     [self ytmu_refreshLikeButton];
     [self ytmu_forwardNativeLikeTap];
+    s_likeTapInFlight = NO;
 }
 - (void)ytmu_refreshLikeForCurrentVideo {
     self.liked = [self ytmu_persistedLikedForVideo:self.videoID];
@@ -5988,7 +6099,11 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     // Unknown source and no candidate list: hide the whole section
     // (layout collapses it) instead of showing a placeholder word.
     // Candidates known but current unknown reads "Auto", not a guess.
-    BOOL show = name.length > 0 || self.providerNames.count > 0;
+    // Lyrics already on screen from cache also read "Auto": the
+    // cache path never runs a stream, so no source ever arrives and
+    // the section used to vanish for the whole song.
+    BOOL show = name.length > 0 || self.providerNames.count > 0 ||
+                self.lyrics.count > 0;
     if (self.providerButton.hidden == show) [self setNeedsLayout];
     self.providerButton.hidden = !show;
     self.providerPrevButton.hidden = !show;
@@ -6028,6 +6143,17 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     [self ytmu_applyProviderNamed:self.providerNames[idx]];
 }
 - (void)ytmu_providerMenuTapped:(UIButton *)sender {
+    // Reentrancy guard (crash 2026-12-27 21:03, stack-overflow loop):
+    // this handler is sender's own TouchUpInside target-action, and the
+    // sendActionsForControlEvents: below -- meant only to pop the menu
+    // just installed -- re-fires every TouchUpInside action, including
+    // this one. showsMenuAsPrimaryAction does not suppress programmatic
+    // sendActions, so each pass rebuilt the UIActions and sent again
+    // until the stack guard page. The removeTarget around the send is
+    // the actual break; this guard catches any other re-entry path.
+    static BOOL s_providerMenuInFlight = NO;
+    if (s_providerMenuInFlight) return;
+    s_providerMenuInFlight = YES;
     if (@available(iOS 14.0, *)) {
         NSMutableArray *actions = [NSMutableArray array];
         __weak typeof(self) weakSelf = self;
@@ -6046,10 +6172,19 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
             }]];
         sender.menu = [UIMenu menuWithTitle:@"Lyric providers" children:actions];
         sender.showsMenuAsPrimaryAction = YES;
+        // Pop the menu without re-firing our own handler: detach this
+        // target-action for the duration of the programmatic send, then
+        // restore it (later real taps present the menu as primary action
+        // and do not reach this handler).
+        [sender removeTarget:self action:@selector(ytmu_providerMenuTapped:)
+            forControlEvents:UIControlEventTouchUpInside];
         [sender sendActionsForControlEvents:UIControlEventTouchUpInside];
+        [sender addTarget:self action:@selector(ytmu_providerMenuTapped:)
+            forControlEvents:UIControlEventTouchUpInside];
     } else {
         [self ytmu_providerStepTapped:self.providerNextButton];
     }
+    s_providerMenuInFlight = NO;
 }
 - (void)ytmu_forceReloadLyrics {
     if (!self.videoID.length) return;
@@ -6234,6 +6369,28 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     }
     [self ytmu_fpsTick];
     [self ytmu_typewriterStep];
+    // External player clear passes recurse into this page and clear
+    // plain-UIView fills (seek track/fill/knob, glass pills, scrim)
+    // while labels/buttons survive -- the hollow knob ring over an
+    // invisible track, bare utility row and washed backdrop. The
+    // fills only ever change through ytmu_refreshInk, so a cleared
+    // one is foreign damage: re-assert, value-changed only.
+    if ((self.tickCount % 30) == 0 && !self.morphing) {
+        BOOL cleared = !self.progressKnob.backgroundColor ||
+            [self.progressKnob.backgroundColor
+                isEqual:[UIColor clearColor]] ||
+            !self.progressTrack.backgroundColor ||
+            [self.progressTrack.backgroundColor
+                isEqual:[UIColor clearColor]] ||
+            !self.utilityGlass.backgroundColor ||
+            [self.utilityGlass.backgroundColor
+                isEqual:[UIColor clearColor]];
+        if (cleared) [self ytmu_refreshInk];
+        if (!self.darkOverlay.backgroundColor ||
+            [self.darkOverlay.backgroundColor
+                isEqual:[UIColor clearColor]])
+            self.darkOverlay.backgroundColor = YTMUBgOverlayColor(self);
+    }
     YTMUUpdateProgressViews(self.progressTrack, self.progressFill,
                             self.progressKnob, self.elapsedLabel,
                             self.totalLabel);
@@ -11086,7 +11243,9 @@ static void YTMUOpenMergedLyricsInPlayer(UIViewController *fromVC) {
         }
     }
     UILabel *nativeTitle = nil, *nativeArtist = nil;
-    YTMUFindNativeTitleArtist(host, nil, coverFrame, &nativeTitle, &nativeArtist);
+    NSArray<UILabel *> *titleCopies = nil;
+    YTMUFindNativeTitleArtist(host, nil, coverFrame, &nativeTitle,
+                              &nativeArtist, &titleCopies);
     UIImage *coverImage = nil;
     if ([artworkView isKindOfClass:UIImageView.class])
         coverImage = ((UIImageView *)artworkView).image;
@@ -11105,6 +11264,7 @@ static void YTMUOpenMergedLyricsInPlayer(UIViewController *fromVC) {
                  coverFrame:coverFrame
                 nativeTitle:nativeTitle
                nativeArtist:nativeArtist
+                titleCopies:titleCopies
                     videoID:vid];
 }
 
