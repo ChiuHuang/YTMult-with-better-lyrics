@@ -2455,27 +2455,84 @@ static CGFloat YTMUFitFontSizeForLines(NSArray *lyrics, CGFloat rowWidth) {
     return YTMULyricFontSizeMin;
 }
 static void YTMUApplyCueWipeToCell(YTMULyricsCell *cell, double nowMs, NSInteger cueWord, double cueFrac, UIView *refView) {
-    UIInterfaceOrientation o = UIInterfaceOrientationUnknown;
-    if (@available(iOS 13.0, *)) {
-        UIWindow *win = [UIApplication sharedApplication].keyWindow;
-        if (!win) {
-            for (UIWindow *w in [UIApplication sharedApplication].windows) {
-                if (w.isKeyWindow || w.rootViewController) { win = w; break; }
+    if (!cell.cueLyric) return;
+    CGFloat width = CGRectGetWidth(cell.bgWipeLabel.bounds);
+    if (width <= 0) return;
+
+    NSArray *cueRanges = nil;
+    NSString *cueDisplay = YTMUWBWDisplayText(cell.cueLyric, &cueRanges);
+    // The alignment is in the key because the cue inherits the row's voice
+    // alignment, and a right-aligned duet row lays the same string out at a
+    // different x: rects cached under the old alignment would light the wrong
+    // words.
+    NSString *layoutKey = [NSString stringWithFormat:@"%ld|%.1f|%ld|%@", (long)cell.cueRowIndex,
+                           (double)width, (long)cell.ytmu_textAlign, cueDisplay];
+    if (![layoutKey isEqualToString:cell.cachedCueLayoutKey]) {
+        UIFont *font = cell.bgWipeLabel.font ?: [UIFont systemFontOfSize:YTMULyricCueFontSize()];
+        // Same rule as the lead line's copies (YTMULyricTextAttributes): the
+        // measuring stack and the label must lay the string out with the same
+        // attributes, alignment included, or a right-aligned duet row lights
+        // the mirror of the words its cue is singing.
+        cell.bgWipeLabel.attributedText = [[NSAttributedString alloc]
+            initWithString:cueDisplay
+                attributes:YTMULyricTextAttributes(font, cell.ytmu_textAlign,
+                                                   YTMULyricInk(0.5, 0.45, refView))];
+
+        NSTextStorage *ts = [[NSTextStorage alloc] initWithString:cueDisplay
+            attributes:YTMULyricTextAttributes(font, cell.ytmu_textAlign, UIColor.blackColor)];
+        NSLayoutManager *lm = [[NSLayoutManager alloc] init];
+        NSTextContainer *tc = [[NSTextContainer alloc] initWithSize:CGSizeMake(width, CGFLOAT_MAX)];
+        tc.lineFragmentPadding = 0;
+        tc.maximumNumberOfLines = 0;
+        tc.lineBreakMode = NSLineBreakByWordWrapping;
+        [lm addTextContainer:tc];
+        [ts addLayoutManager:lm];
+        [lm ensureLayoutForTextContainer:tc];
+
+        NSMutableArray *rects = [NSMutableArray arrayWithCapacity:[cueRanges count]];
+        for (NSValue *v in cueRanges) {
+            NSRange r = [v rangeValue];
+            if (r.location == NSNotFound || r.length == 0) {
+                [rects addObject:[NSValue valueWithCGRect:CGRectNull]];
+                continue;
+            }
+            NSRange glyphs = [lm glyphRangeForCharacterRange:r actualCharacterRange:NULL];
+            CGRect b = [lm boundingRectForGlyphRange:glyphs inTextContainer:tc];
+            [rects addObject:[NSValue valueWithCGRect:CGRectInset(b, -1, -1)]];
+        }
+        cell.cachedCueRects = rects;
+        cell.cachedCueLayoutKey = layoutKey;
+    }
+
+    NSInteger cueCount = (NSInteger)[cell.cachedCueRects count];
+    if (cueCount <= 0) return;
+    BOOL rtl = cell.bgWipeLabel.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    UIBezierPath *cuePath = [UIBezierPath bezierPath];
+    if (cueWord >= cueCount) {
+        // Past the last word: the backing vocal has sung the whole cue, so the
+        // bright copy stays. Same as the vocal line's end state.
+        [cuePath appendPath:[UIBezierPath bezierPathWithRect:cell.bgWipeLabel.bounds]];
+    } else {
+        if (cueWord > 0) {
+            YTMUAppendRevealedWords(cuePath, cell.cachedCueRects, cueWord, rtl, width);
+        }
+        CGRect wordRect = [cell.cachedCueRects[cueWord] CGRectValue];
+        if (!CGRectIsNull(wordRect)) {
+            CGFloat f = MIN(1.0, MAX(0.0, cueFrac));
+            CGRect solid = wordRect;
+            solid.size.width *= f;
+            if (rtl) solid.origin.x = CGRectGetMaxX(wordRect) - solid.size.width;
+            if (solid.size.width > 0.0) {
+                [cuePath appendPath:[UIBezierPath bezierPathWithRect:solid]];
             }
         }
-        o = win.windowScene.interfaceOrientation;
     }
-    if (o != UIInterfaceOrientationUnknown) {
-        return UIInterfaceOrientationIsLandscape(o);
-    }
-    if (@available(iOS 13.0, *)) {
-        UIWindowScene *scene = (UIWindowScene *)[UIApplication sharedApplication].connectedScenes.anyObject;
-        if ([scene isKindOfClass:[UIWindowScene class]]) {
-            return UIInterfaceOrientationIsLandscape(scene.interfaceOrientation);
-        }
-    }
-    CGSize s = [UIScreen mainScreen].bounds.size;
-    return s.width > s.height;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    cell.bgWipeMask.frame = cell.bgWipeLabel.bounds;
+    cell.bgWipeMask.path = cuePath.CGPath;
+    [CATransaction commit];
 }
 static void YTMUTickCueForCell(YTMULyricsCell *cell, double nowMs, UIView *refView) {
     if (!cell.cueLyric) {
@@ -5427,10 +5484,82 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 - (void)ytmu_applyCueWipeToCell:(YTMULyricsCell *)cell
                         nowMs:(double)nowMs
                       cueWord:(NSInteger)cueWord
-                      cueFrac:(double)cueFrac {
-    YTMUApplyCueWipeToCell(cell, nowMs, cueWord, cueFrac, self.view);
-}
+                      cueFrac:(double)cueFrac;
+// The measured type-size fit. Declared here because -viewDidLayoutSubviews calls
+// the re-fit, and -updateLyrics: calls the fit itself.
+- (CGFloat)ytmu_fitFontSizeForLines:(NSArray *)lyrics rowWidth:(CGFloat)rowWidth;
+- (CGFloat)ytmu_lyricRowWidth;
+- (void)ytmu_refitFontSizeForCurrentWidth;
+- (void)ytmu_retranslateTapped:(UIButton *)sender;
+- (void)ytmu_endRetranslate:(BOOL)ok;
+- (BOOL)ytmuIsInstrumentalLyric:(NSDictionary *)lyric;
+- (void)ytmu_probeArtworkBrightness:(UIImage *)img;
+- (void)ytmu_applySongTint:(UIImage *)img;
+- (void)ytmu_refreshBgDerivedInk;
+- (void)ytmu_applyArtworkImage:(UIImage *)img forVideoID:(NSString *)videoID;
+- (void)ytmu_updateLandscapeMetadata;
+- (void)ytmu_updateLandscapeMetadataFromNowPlayingLabels;
+- (void)ytmu_collectNowPlayingLabelsIn:(UIView *)view depth:(NSInteger)depth out:(NSMutableArray *)out;
+- (void)ytmu_updateLandscapeProgress;
+- (void)ytmu_landscapePrev:(UIButton *)sender;
+- (void)ytmu_landscapeNext:(UIButton *)sender;
+- (void)ytmu_landscapePlayPause:(UIButton *)sender;
+- (void)ytmu_setLandscapePlaying:(BOOL)playing;
+- (void)ytmu_setLandscapeTransportIcons;
+- (BOOL)ytmu_tryTapPlayPauseIn:(UIView *)view depth:(NSInteger)depth;
+- (void)ytmu_applyLandscapeTheme;
+- (NSString *)ytmu_formatTime:(CGFloat)seconds;
+- (void)ytmu_toolbarReload:(UIButton *)sender;
+- (void)ytmu_mergedQueueTap:(UIButton *)sender;
+- (void)ytmu_mergedLyricsTap:(UIButton *)sender;
+- (void)ytmu_headerMenu:(UIButton *)sender;
+- (void)ytmu_toggleTapticStream:(UIButton *)sender;
+- (void)ytmu_toggleSingStream:(UIButton *)sender;
+- (UIButton *)ytmu_streamButtonWithImage:(NSString *)imageName action:(SEL)action;
+- (void)ytmu_refreshStreamButtons;
+- (void)ytmu_openProviderMenuFromView:(UIView *)sender;
+- (void)ytmu_beginProviderProbeWithJWT:(NSString *)jwt fromView:(UIView *)sender;
+- (void)ytmu_pollProviderJob:(NSTimer *)timer;
+- (void)ytmu_stopProviderPoll;
+- (void)ytmu_showProviderMenu:(NSArray *)candidates saved:(NSString *)saved fromView:(UIView *)sender;
+- (void)ytmu_selectProvider:(NSString *)provider;
+- (void)ytmu_postJSON:(NSString *)path body:(NSDictionary *)body completion:(void (^)(NSDictionary *json, NSError *error))completion;
+- (void)ytmu_getJSON:(NSString *)path completion:(void (^)(NSDictionary *json, NSError *error))completion;
+- (NSString *)ytmu_cleanVideoTitle:(NSString *)raw;
+- (void)ytmu_requestSongMetaForVideo:(NSString *)videoID;
+- (void)ytmu_wireStepperPress:(UIButton *)button;
+- (void)ytmu_stepperPressIn:(UIButton *)button;
+- (void)ytmu_stepperPressOut:(UIButton *)button;
+- (void)ytmu_applyProviderMeta:(NSDictionary *)dict forVideoID:(NSString *)videoID;
+- (void)ytmu_loadProviderMetaForVideo:(NSString *)videoID;
+- (void)ytmu_loadProviderLyricsForVideo:(NSString *)videoID;
+- (void)ytmu_startFullFetchForVideoID:(NSString *)videoID force:(BOOL)force from:(NSString *)from;
+@end
 
+
+
+BOOL YTMUIsInterfaceLandscape(void) {
+    UIInterfaceOrientation o = UIInterfaceOrientationUnknown;
+    if (@available(iOS 13.0, *)) {
+        UIWindow *win = [UIApplication sharedApplication].keyWindow;
+        if (!win) {
+            for (UIWindow *w in [UIApplication sharedApplication].windows) {
+                if (w.isKeyWindow || w.rootViewController) { win = w; break; }
+            }
+        }
+        o = win.windowScene.interfaceOrientation;
+    }
+    if (o != UIInterfaceOrientationUnknown) {
+        return UIInterfaceOrientationIsLandscape(o);
+    }
+    if (@available(iOS 13.0, *)) {
+        UIWindowScene *scene = (UIWindowScene *)[UIApplication sharedApplication].connectedScenes.anyObject;
+        if ([scene isKindOfClass:[UIWindowScene class]]) {
+            return UIInterfaceOrientationIsLandscape(scene.interfaceOrientation);
+        }
+    }
+    CGSize s = [UIScreen mainScreen].bounds.size;
+    return s.width > s.height;
 
 // "This instance was closed and must stay closed." Latched by the
 // rotate-to-portrait close and by the auto-open switch going off while the
