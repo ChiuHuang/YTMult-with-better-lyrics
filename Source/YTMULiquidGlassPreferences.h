@@ -2,6 +2,7 @@
 #define YTMULiquidGlassPreferences_h
 
 #import <Foundation/Foundation.h>
+#import <dispatch/dispatch.h>
 
 // YTMUAppSettingBool is DEFINED in LyricsCore.x, which Theos compiles as
 // Objective-C (C linkage). Every Liquid Glass .xm is Objective-C++ and pulls
@@ -73,9 +74,25 @@ void YTMUAppSettingsInvalidateCache(void);
 
 // Every Liquid Glass key lives in this one dictionary (the whole tweak shares
 // it, see Prefs/YTMUltimateSettingsController.m).
+// Layout hooks call the predicates below on EVERY layout pass of ~40
+// hooked classes. Reading the defaults dictionary (and, in
+// YTMULGAvailable, isOperatingSystemAtLeastVersion) per pass turned a
+// layout thrash into a watchdog hang (0x8BADF00D, 2026-12-27): the
+// sample sat in isOperatingSystemAtLeast under layoutSublayers. Cache
+// the dictionary briefly -- settings changes land within half a
+// second, layout passes stop paying for them.
+static inline NSDictionary *YTMULGPrefsCached(void) {
+    static NSDictionary *cached;
+    static NSTimeInterval cachedAt;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (!cached || now - cachedAt > 0.5) {
+        cached = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"YTMUltimate"];
+        cachedAt = now;
+    }
+    return cached;
+}
 static inline BOOL YTMULGPreference(NSString *key, BOOL fallback) {
-    NSDictionary *p = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"YTMUltimate"];
-    id value = p[key];
+    id value = YTMULGPrefsCached()[key];
     return value == nil ? fallback : [value boolValue];
 }
 
@@ -95,8 +112,7 @@ static inline BOOL YTMULGMasterEnabled(void) {
 // per-surface keys. YTMULGServerAllows is declared in the extern "C" block at
 // the top of this header, so this definition can call it here.
 static inline BOOL YTMULGTweakEnabled(void) {
-    NSDictionary *p = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"YTMUltimate"];
-    if (![p[@"YTMUltimateIsEnabled"] boolValue]) return NO;
+    if (![YTMULGPrefsCached()[@"YTMUltimateIsEnabled"] boolValue]) return NO;
     return YTMULGServerAllows(nil);
 }
 
@@ -106,11 +122,13 @@ static inline BOOL YTMULGTweakEnabled(void) {
 // true in the shipped build; it is checked at runtime anyway so the entry row
 // and the V1 gate stay a no-op if the floor ever moves.
 static inline BOOL YTMULGAvailable(void) {
-    NSOperatingSystemVersion required;
-    required.majorVersion = 13;
-    required.minorVersion = 0;
-    required.patchVersion = 0;
-    return [[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:required];
+    static BOOL available = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSOperatingSystemVersion required = {13, 0, 0};
+        available = [[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:required];
+    });
+    return available;
 }
 
 // One V2 feature switch (used by every V2 file) + the tweak master.

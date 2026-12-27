@@ -56,14 +56,23 @@ static UIVisualEffectView*Glass(UIView*h,UIBlurEffectStyle style){
     if(!g){g=[[UIVisualEffectView alloc]initWithEffect:[UIBlurEffect effectWithStyle:style]];g.userInteractionEnabled=NO;g.backgroundColor=UIColor.clearColor;g.contentView.backgroundColor=UIColor.clearColor;g.clipsToBounds=YES;[h insertSubview:g atIndex:0];objc_setAssociatedObject(h,kGlass,g,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
     return g;
 }
+// Mutate-only-on-change helpers. Setting frame/border/background or
+// reordering subviews inside layoutSubviews marks the host dirty and
+// schedules another layout pass; doing it unconditionally every pass
+// is an endless layout loop (watchdog 0x8BADF00D, 2026-12-27).
+static void YTMUSetBg(UIView*v,UIColor*c){if(v.backgroundColor!=c)v.backgroundColor=c;}
+static void YTMUSetLayerBg(CALayer*l,CGColorRef c){if(l.backgroundColor!=c)l.backgroundColor=c;}
 static void ApplyGlass(UIView*h,CGRect f,CGFloat r,CGFloat border){
     UIVisualEffectView*g=Glass(h,UIBlurEffectStyleSystemChromeMaterialDark);
-    g.hidden=NO;g.frame=f;g.layer.cornerRadius=r;g.layer.cornerCurve=kCACornerCurveContinuous;
-    g.layer.borderWidth=.7;g.layer.borderColor=[UIColor colorWithWhite:1 alpha:border].CGColor;
-    // Per-pass work stays frame-only now: YT reuses these views across songs,
-    // and the old re-tint made the next track wear the previous track's
-    // colour. With a transparent fill there is nothing left to re-tint.
-    [h sendSubviewToBack:g];h.backgroundColor=UIColor.clearColor;h.layer.backgroundColor=UIColor.clearColor.CGColor;
+    if(g.hidden)g.hidden=NO;
+    if(!CGRectEqualToRect(g.frame,f))g.frame=f;
+    if(g.layer.cornerRadius!=r)g.layer.cornerRadius=r;
+    if(g.layer.cornerCurve!=kCACornerCurveContinuous)g.layer.cornerCurve=kCACornerCurveContinuous;
+    if(g.layer.borderWidth!=.7)g.layer.borderWidth=.7;
+    CGColorRef bc=[UIColor colorWithWhite:1 alpha:border].CGColor;
+    if(!g.layer.borderColor||!CGColorEqualToColor(g.layer.borderColor,bc))g.layer.borderColor=bc;
+    if(h.subviews.firstObject!=g)if(h.subviews.firstObject!=g)[h sendSubviewToBack:g];
+    YTMUSetBg(h,UIColor.clearColor);YTMUSetLayerBg(h.layer,UIColor.clearColor.CGColor);
 }
 // A real circle, tap target untouched. The header icons are NOT all square --
 // the cast button's bounds are wider than they are tall -- so MIN(w,h)/2 on its
@@ -78,6 +87,7 @@ static void ApplyCircle(UIView*h,CGFloat border){
     ApplyGlass(h,CGRectMake((CGRectGetWidth(h.bounds)-side)/2.0,(CGRectGetHeight(h.bounds)-side)/2.0,side,side),side/2.0,border);
 }
 static void ApplyDrop(UIView*v,CGFloat opacity,CGFloat radius,CGFloat dy){
+    if(v.layer.shadowOpacity==opacity&&v.layer.shadowRadius==radius&&v.layer.shadowOffset.height==dy)return;
     v.layer.shadowColor=UIColor.blackColor.CGColor;v.layer.shadowOpacity=opacity;v.layer.shadowRadius=radius;v.layer.shadowOffset=CGSizeMake(0,dy);
 }
 static BOOL IsButton(UIView*v){return [v isKindOfClass:UIButton.class]||[NSStringFromClass(v.class) containsString:@"Button"];}
@@ -148,10 +158,10 @@ static void YTMUBareTransport(UIView *v, YTMUTransportRole role){
     sYTMUBareTransportActive=YES;
     @try{
     UIVisualEffectView *g=objc_getAssociatedObject(v,kGlass);
-    if(g)g.hidden=YES;
-    v.backgroundColor=UIColor.clearColor;
-    v.layer.backgroundColor=UIColor.clearColor.CGColor;
-    v.layer.borderWidth=0;
+    if(g&&!g.hidden)g.hidden=YES;
+    YTMUSetBg(v,UIColor.clearColor);
+    YTMUSetLayerBg(v.layer,UIColor.clearColor.CGColor);
+    if(v.layer.borderWidth!=0)v.layer.borderWidth=0;
     if(role==YTMUTransportRoleAux||role==YTMUTransportRoleUnknown){
         // Shuffle/repeat keep their own icons AND their on/off ink: no
         // tint/ink forcing, no shape-layer clearing (the repeat-one
@@ -174,25 +184,27 @@ static void YTMUBareTransport(UIView *v, YTMUTransportRole role){
         }
         return;
     }
-    v.tintColor=UIColor.whiteColor;
+    if(v.tintColor!=UIColor.whiteColor)v.tintColor=UIColor.whiteColor;
     if([v respondsToSelector:@selector(setInkColor:)])
         ((void (*)(id,SEL,id))objc_msgSend)(v,@selector(setInkColor:),UIColor.whiteColor);
     // The filled circle is not always backgroundColor: MDC paints it via a
     // shape sublayer / background subview. Clear every non-glyph fill.
     for(CALayer *layer in v.layer.sublayers){
         if([layer isKindOfClass:[CAShapeLayer class]]){
-            ((CAShapeLayer *)layer).fillColor=UIColor.clearColor.CGColor;
-            ((CAShapeLayer *)layer).strokeColor=UIColor.clearColor.CGColor;
+            CAShapeLayer *sl=(CAShapeLayer *)layer;
+            if(sl.fillColor&&!CGColorEqualToColor(sl.fillColor,UIColor.clearColor.CGColor))sl.fillColor=UIColor.clearColor.CGColor;
+            if(sl.strokeColor&&!CGColorEqualToColor(sl.strokeColor,UIColor.clearColor.CGColor))sl.strokeColor=UIColor.clearColor.CGColor;
         }
     }
     for(UIView *sub in v.subviews){
         if([sub isKindOfClass:[UIImageView class]]||[sub isKindOfClass:[UILabel class]])continue;
-        sub.backgroundColor=UIColor.clearColor;
-        sub.layer.backgroundColor=UIColor.clearColor.CGColor;
+        YTMUSetBg(sub,UIColor.clearColor);
+        YTMUSetLayerBg(sub.layer,UIColor.clearColor.CGColor);
         for(CALayer *layer in sub.layer.sublayers){
             if([layer isKindOfClass:[CAShapeLayer class]]){
-                ((CAShapeLayer *)layer).fillColor=UIColor.clearColor.CGColor;
-                ((CAShapeLayer *)layer).strokeColor=UIColor.clearColor.CGColor;
+                CAShapeLayer *sl=(CAShapeLayer *)layer;
+                if(sl.fillColor&&!CGColorEqualToColor(sl.fillColor,UIColor.clearColor.CGColor))sl.fillColor=UIColor.clearColor.CGColor;
+                if(sl.strokeColor&&!CGColorEqualToColor(sl.strokeColor,UIColor.clearColor.CGColor))sl.strokeColor=UIColor.clearColor.CGColor;
             }
         }
     }
@@ -208,30 +220,48 @@ static void YTMUBareTransport(UIView *v, YTMUTransportRole role){
         // under our own glyph (play<->pause label flip with no repaint:
         // currentImage == stored, so the old check alone stuck).
         if(b.currentImage!=stored||![sym isEqualToString:storedSym]){
-            if(b.currentImage&&b.currentImage!=stored)
-                objc_setAssociatedObject(v,&kStockGlyphKey,b.currentImage,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            UIImageSymbolConfiguration *cfg=[UIImageSymbolConfiguration configurationWithFont:[UIFont systemFontOfSize:(play?44.:32.) weight:UIFontWeightRegular]];
-            UIImage *img=[[UIImage systemImageNamed:sym withConfiguration:cfg]
-                ?: [UIImage systemImageNamed:(role==YTMUTransportRolePrev?@"backward.fill":@"forward.fill") withConfiguration:cfg]
-                imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-            if(img){
-                // All states: a highlighted/selected stock image would
-                // flash the filled-circle glyph back on touch/state swap.
-                [b setImage:img forState:UIControlStateNormal];
-                [b setImage:img forState:UIControlStateHighlighted];
-                [b setImage:img forState:UIControlStateSelected];
-                objc_setAssociatedObject(v,&kGlyphKey,img,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                objc_setAssociatedObject(v,&kGlyphSymKey,sym,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            // setImage: inside layout marks the button dirty; YT
+            // repaints its stock glyph in its own layout, so the two
+            // fought every pass -- endless layout, watchdog kill.
+            // Defer the swap out of layout, coalesced per button.
+            static char kGlyphPendingKey;
+            if(!objc_getAssociatedObject(v,&kGlyphPendingKey)){
+                objc_setAssociatedObject(v,&kGlyphPendingKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if(b.currentImage&&b.currentImage!=stored)
+                    objc_setAssociatedObject(v,&kStockGlyphKey,b.currentImage,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                __weak UIButton *wb=b;
+                dispatch_async(dispatch_get_main_queue(),^{
+                    UIButton *b=wb; if(!b)return;
+                    objc_setAssociatedObject(b,&kGlyphPendingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    static NSMutableDictionary *symCache;
+                    if(!symCache)symCache=[NSMutableDictionary dictionary];
+                    NSString *cacheKey=[NSString stringWithFormat:@"%@|%d",sym,play?44:32];
+                    UIImage *img=symCache[cacheKey];
+                    if(!img){
+                        UIImageSymbolConfiguration *cfg=[UIImageSymbolConfiguration configurationWithFont:[UIFont systemFontOfSize:(play?44.:32.) weight:UIFontWeightRegular]];
+                        img=[[UIImage systemImageNamed:sym withConfiguration:cfg]
+                            ?: [UIImage systemImageNamed:(role==YTMUTransportRolePrev?@"backward.fill":@"forward.fill") withConfiguration:cfg]
+                            imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+                        if(img)symCache[cacheKey]=img;
+                    }
+                    if(img&&b.currentImage!=img){
+                        [b setImage:img forState:UIControlStateNormal];
+                        [b setImage:img forState:UIControlStateHighlighted];
+                        [b setImage:img forState:UIControlStateSelected];
+                        objc_setAssociatedObject(b,&kGlyphKey,img,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        objc_setAssociatedObject(b,&kGlyphSymKey,sym,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                });
             }
         }
         // Existing image subview only -- b.imageView would lazy-create
         // it and re-enter layout (see guard note above).
         for(UIView *sub in b.subviews)if([sub isKindOfClass:[UIImageView class]]){
-            sub.tintColor=UIColor.whiteColor;
-            ((UIImageView *)sub).contentMode=UIViewContentModeCenter;
+            if(sub.tintColor!=UIColor.whiteColor)sub.tintColor=UIColor.whiteColor;
+            if(((UIImageView *)sub).contentMode!=UIViewContentModeCenter)((UIImageView *)sub).contentMode=UIViewContentModeCenter;
         }
-        b.contentHorizontalAlignment=UIControlContentHorizontalAlignmentCenter;
-        b.contentVerticalAlignment=UIControlContentVerticalAlignmentCenter;
+        if(b.contentHorizontalAlignment!=UIControlContentHorizontalAlignmentCenter)b.contentHorizontalAlignment=UIControlContentHorizontalAlignmentCenter;
+        if(b.contentVerticalAlignment!=UIControlContentVerticalAlignmentCenter)b.contentVerticalAlignment=UIControlContentVerticalAlignmentCenter;
     }
     }@finally{sYTMUBareTransportActive=NO;}
 }
@@ -500,7 +530,7 @@ static UIView *YTMUFooterFindCast(UIView *root) {
         objc_setAssociatedObject(self.view,kField,field,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if(field.superview!=fieldHost)[fieldHost insertSubview:field atIndex:0];
-    else [fieldHost sendSubviewToBack:field];
+    else if(fieldHost.subviews.firstObject!=field)[fieldHost sendSubviewToBack:field];
     field.frame=fieldHost.bounds; field.hidden=!art;
     UIImageView *fieldImage=(UIImageView*)[field viewWithTag:7319];
     if(fieldImage){fieldImage.frame=field.bounds;UIImage *srcArt=objc_getAssociatedObject(fieldImage,&kFieldArtKey);if(srcArt!=art){objc_setAssociatedObject(fieldImage,&kFieldArtKey,art,OBJC_ASSOCIATION_RETAIN_NONATOMIC);fieldImage.image=art?YTMUBlurredArtwork(art):nil;}}
@@ -618,7 +648,7 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             UIView *lb = [footer viewWithTag:7361]; if (lb) lb.frame = CGRectMake(16, 0, 44, 44);
             UIView *cb = [footer viewWithTag:7362]; if (cb) { cb.frame = CGRectMake(hW / 2.0 - 22, 0, 44, 44); cb.hidden = !YTMUFooterFindCast(host); }
             UIView *qb = [footer viewWithTag:7363]; if (qb) qb.frame = CGRectMake(hW - 60, 0, 44, 44);
-            [host bringSubviewToFront:footer];
+            if(host.subviews.lastObject!=footer)[host bringSubviewToFront:footer];
         }
     }
 }
@@ -766,7 +796,7 @@ static UIView *YTMUFooterFindCast(UIView *root) {
                 // behind an OPAQUE stock background it is invisible, so
                 // clear the host's own fill and let the glass carry it.
                 v.backgroundColor=UIColor.clearColor;v.layer.backgroundColor=UIColor.clearColor.CGColor;
-                [v sendSubviewToBack:g];
+                if(v.subviews.firstObject!=g)[v sendSubviewToBack:g];
             }
         }
     }
@@ -836,7 +866,7 @@ static UIView *YTMUFooterFindCast(UIView *root) {
                     }
                 }
             }
-            [self bringSubviewToFront:micBar];
+            if(self.subviews.lastObject!=micBar)[self bringSubviewToFront:micBar];
         }
     }
     // Volume row (Vitrine): a glass pill holding the system volume slider
@@ -933,7 +963,7 @@ static UIView *YTMUFooterFindCast(UIView *root) {
                 UIView *vol = [pill viewWithTag:8579];
                 if (glass) glass.frame = pill.bounds;
                 if (vol) vol.frame = CGRectInset(pill.bounds, 10, 2);
-                [self bringSubviewToFront:pill];
+                if(self.subviews.lastObject!=pill)[self bringSubviewToFront:pill];
             }
         } else if (pill) {
             pill.hidden = YES;
@@ -1195,7 +1225,7 @@ static void YTMUApplyScrubKnob(UIView *scrub, CGPoint center) {
         [scrub addSubview:knob];
         objc_setAssociatedObject(scrub, &kScrubKnobKey, knob, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (knob.hidden) { knob.hidden = NO; [scrub bringSubviewToFront:knob]; }
+    if (knob.hidden) { knob.hidden = NO; if(scrub.subviews.lastObject!=knob)[scrub bringSubviewToFront:knob]; }
     if (fabs(center.x - knob.center.x) < 0.25 && fabs(center.y - knob.center.y) < 0.25) return;
     knob.center = center;
 }

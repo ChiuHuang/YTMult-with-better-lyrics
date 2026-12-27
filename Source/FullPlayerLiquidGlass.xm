@@ -61,7 +61,7 @@ static void YTMUStyleFullGlassSurface(UIView *host, CGRect frame, CGFloat radius
     tint.frame = blur.bounds;
     tint.layer.cornerRadius = radius;
     tint.layer.cornerCurve = kCACornerCurveContinuous;
-    [host sendSubviewToBack:blur];
+    if(host.subviews.firstObject!=blur)[host sendSubviewToBack:blur];
 
     CAShapeLayer *border = YTMUFullBorder(host);
     border.frame = host.bounds;
@@ -81,7 +81,7 @@ static void YTMUStyleFullPlayerButton(UIView *button, BOOL primary) {
     tint.frame = blur.bounds;
     tint.layer.cornerRadius = radius;
     tint.backgroundColor = [UIColor colorWithWhite:1.0 alpha:(primary ? 0.16 : 0.055)];
-    [button sendSubviewToBack:blur];
+    if(button.subviews.firstObject!=blur)[button sendSubviewToBack:blur];
 
     button.backgroundColor = UIColor.clearColor;
     button.layer.cornerRadius = radius;

@@ -83,7 +83,7 @@ static void YTMUQueueCard(UIView*h,UIImage*thumb){
     CGRect f=CGRectInset(h.bounds,10,3);
     b.frame=f;b.layer.cornerRadius=16;b.layer.cornerCurve=kCACornerCurveContinuous;
     tint.frame=b.bounds;tint.layer.cornerRadius=16;tint.layer.cornerCurve=kCACornerCurveContinuous;
-    [h sendSubviewToBack:b];
+    if(h.subviews.firstObject!=b)[h sendSubviewToBack:b];
 }
 
 @interface YTMQueueCollectionViewController:UIViewController@end

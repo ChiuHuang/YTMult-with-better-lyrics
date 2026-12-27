@@ -59,7 +59,7 @@ static void YTMUStyleGlassButton(UIView *button) {
     UIView *tint = objc_getAssociatedObject(button, kYTMUGlassTintKey);
     tint.frame = blur.bounds;
     tint.layer.cornerRadius = radius;
-    [button sendSubviewToBack:blur];
+    if(button.subviews.firstObject!=blur)[button sendSubviewToBack:blur];
 
     button.backgroundColor = UIColor.clearColor;
     button.layer.cornerRadius = radius;
@@ -173,7 +173,7 @@ static void YTMUCleanMiniPlayerTree(UIView *root, CGFloat compactWidth) {
 
     CGFloat compactWidth = MAX(1.0, CGRectGetWidth(self.bounds) - 96.0);
     YTMUCleanMiniPlayerTree(self, compactWidth);
-    [self sendSubviewToBack:blur];
+    if(self.subviews.firstObject!=blur)[self sendSubviewToBack:blur];
 
     CAShapeLayer *border = YTMUBorderForView(self);
     border.frame = self.bounds;

@@ -22,7 +22,7 @@ static void State(UIView *h) {
     b.clipsToBounds = YES;
     b.layer.borderWidth = .7;
     b.layer.borderColor = [UIColor colorWithWhite:1 alpha:.16].CGColor;
-    [h sendSubviewToBack:b];
+    if(h.subviews.firstObject!=b)[h sendSubviewToBack:b];
     h.backgroundColor = UIColor.clearColor;
 }
 

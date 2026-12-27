@@ -37,7 +37,7 @@ static UIVisualEffectView *YTMUMiniGlass(UIView *host) {
     UIColor *accent = YTMULGCurrentArtwork() ? YTMULGArtworkTint() : nil;
     glass.layer.borderColor = accent ? [accent colorWithAlphaComponent:.45].CGColor
                                    : [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
-    [host sendSubviewToBack:glass];
+    if(host.subviews.firstObject!=glass)[host sendSubviewToBack:glass];
     YTMULGApplyDither(host, glass, .48);
     return glass;
 }

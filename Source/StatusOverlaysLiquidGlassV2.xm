@@ -21,7 +21,7 @@ static void Status(UIView *h, CGFloat r) {
     b.clipsToBounds = YES;
     b.layer.borderWidth = .7;
     b.layer.borderColor = [UIColor colorWithWhite:1 alpha:.17].CGColor;
-    [h sendSubviewToBack:b];
+    if(h.subviews.firstObject!=b)[h sendSubviewToBack:b];
     h.backgroundColor = UIColor.clearColor;
 }
 

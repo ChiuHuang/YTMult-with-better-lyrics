@@ -26,7 +26,7 @@ static char kPivotBlurKey;
     blur.clipsToBounds = YES;
     blur.layer.borderWidth = .75;
     blur.layer.borderColor = YTMULGGlassBorder(.38).CGColor;
-    [self sendSubviewToBack:blur];
+    if(self.subviews.firstObject!=blur)[self sendSubviewToBack:blur];
     YTMULGApplyDither(self, blur, .48);
     self.backgroundColor = UIColor.clearColor;
     self.clipsToBounds = NO;
