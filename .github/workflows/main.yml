@@ -166,7 +166,7 @@ jobs:
 
       - name: Inject tweak into provided IPA
         run: |
-          wait $(cat ipa-download.pid) || { cat ipa-download.log; exit 1; }
+          while kill -0 $(cat ipa-download.pid) 2>/dev/null; do sleep 2; done; [ -s ytm.ipa ] || { cat ipa-download.log; exit 1; }
           cyan -i ytm.ipa -o YTMusicUltimate.ipa -uwsf ytmult.deb -n "${{ env.DISPLAY_NAME }}" -b ${{ env.BUNDLE_ID }}
 
       - name: Enable iOS 18 Music Haptics in Info.plist
