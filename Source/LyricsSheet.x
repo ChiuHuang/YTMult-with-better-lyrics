@@ -2145,6 +2145,15 @@ static BOOL YTMUIsHostedLyricsVC(YTMULyricsViewController *vc) {
 // Hide the native overlay + footer row under the hosted page. Original
 // hidden/alpha are recorded once and restored verbatim, so a view YT had
 // already hidden stays hidden and one it was animating keeps its alpha.
+static char s_ytmuMorphKey;
+static NSMutableDictionary *YTMUMorphState(YTMULyricsViewController *vc, BOOL create) {
+    NSMutableDictionary *state = objc_getAssociatedObject(vc, &s_ytmuMorphKey);
+    if (!state && create) {
+        state = [NSMutableDictionary dictionary];
+        objc_setAssociatedObject(vc, &s_ytmuMorphKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return state;
+}
 static void YTMUHideHostChromeForLyrics(YTMULyricsViewController *vc, UIView *host) {
     if (!vc || !host) return;
     NSMutableDictionary *state = YTMUMorphState(vc, YES);
@@ -8155,7 +8164,7 @@ static void __attribute__((unused)) YTMUAttemptFallbackPresent(NSString *resolve
     if (tapVideoID) {
         [lyricsVC fetchLyricsForVideo:tapVideoID];
     }
-    [top presentViewController:lyricsVC animated:!mergedFullscreen completion:{
+    [top presentViewController:lyricsVC animated:(!mergedFullscreen) completion:{
         if (!tapVideoID) {
             // The id can land between the tap and the presentation finishing
             // (activation/position hooks lag the mini bar); fetch now instead

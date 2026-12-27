@@ -819,7 +819,6 @@ static UIView *YTMUFooterFindCast(UIView *root) {
 // white pause disc and teal skips survived the superview styling.
 // Re-apply after %orig, scoped strictly to the player controls subtree
 // so mini-player/header MDCButtons keep their own styling.
-@interface MDCButton:UIButton@end
 %hook MDCButton
 - (void)layoutSubviews{
     %orig;
@@ -836,7 +835,6 @@ static UIView *YTMUFooterFindCast(UIView *root) {
     YTMUBareTransport(self,play,sym);
 }
 %end
-@interface MDCFloatingButton:MDCButton@end
 %hook MDCFloatingButton
 - (void)layoutSubviews{
     %orig;
