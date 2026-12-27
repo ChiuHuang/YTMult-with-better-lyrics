@@ -257,7 +257,7 @@ static NSString *YTMULangNativeName(NSString *code) {
         // centred) and label (a "Singer 2" marker above the line on each change)
         // -- so it is a segmented control, not an on/off. Source/LyricsSheet.x
         // reads the same key as YTMUDuetDisplayMode() and defaults to align.
-        @{@"title": @"Lyrics Style", @"desc": @"Spotify / Apple Music / Braccato lyric rendering", @"icon": @"textformat.size", @"key": @"", @"lyricsStyle": @YES},
+        @{@"title": @"Lyrics Style", @"desc": @"Vitrine (Apple Music-referencing Spotify mod) / Apple Music / Braccato lyric rendering", @"icon": @"textformat.size", @"key": @"", @"lyricsStyle": @YES},
         @{@"title": LOC(@"LYRICS_DUET"), @"desc": LOC(@"LYRICS_DUET_DESC"), @"icon": @"person.2.fill", @"key": @"", @"duetDisplay": @YES},
         // Pinyin / romanization. Off by default and NOT defaultOn: the payload
         // carries a reading for most CJK tracks, so leaving it on would print a
@@ -333,7 +333,7 @@ static NSString *YTMULangNativeName(NSString *code) {
             NSInteger mode = [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 2;
             if (mode < 0 || mode > 2) mode = 2;
             UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[
-                @"Spotify", @"Apple", @"Braccato"
+                @"Vitrine", @"Apple", @"Braccato"
             ]];
             seg.frame = CGRectMake(0, 0, 230, 30);
             seg.selectedSegmentIndex = mode;

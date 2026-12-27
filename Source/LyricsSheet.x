@@ -105,7 +105,6 @@ BOOL YTMUInterfaceIsLight(UIView *v) {
 // The ceiling was raised from 28 to 34 at the user's ask ("text bigger"): the
 // fit loop still decides per song, so a short-lined song simply sits at 34 and
 // a long-lined one keeps the size the fit gives it.
-static const CGFloat YTMULyricFontSizeMax = 34.0;
 static const CGFloat YTMULyricFontSizeMin = 20.0;
 static const NSInteger YTMULyricMaxLinesPerRow = 2;
 
@@ -787,16 +786,18 @@ static YTMUDuetDisplay YTMUDuetDisplayMode(void) {
     return cached;
 }
 
-// Lyrics style (Settings > Lyrics > Display): Spotify / Apple Music /
+// Lyrics style (Settings > Lyrics > Display): Vitrine / Apple Music /
+// ("Spotify" in this project means the Vitrine mod, itself Apple-
+// Music-referencing -- not stock Spotify.)
 // braccato. braccato (better-lyrics/braccato, MIT) was the original
 // reference for this tweak's lyric rendering -- the parity block above
 // (37% rest, distance ladder, highlight fades, instrumental wave) is
 // derived from it -- so braccato is the default and the existing look.
-// Spotify flattens the ladder and drops the pop; Apple Music goes big
+// Vitrine flattens the ladder and drops the pop; Apple Music goes big
 // and bold with a hard active/inactive split. Chrome stays the merged
 // Spotify-shaped page in all three; the style drives the lyric rows.
 typedef NS_ENUM(NSInteger, YTMULyricsStyle) {
-    kYTMULyricsStyleSpotify = 0,
+    kYTMULyricsStyleVitrine = 0,
     kYTMULyricsStyleAppleMusic = 1,
     kYTMULyricsStyleBraccato = 2,
 };
@@ -816,7 +817,7 @@ static YTMULyricsStyle YTMULyricsStyleMode(void) {
             dictionaryForKey:@"YTMUltimate"][@"lyricsStyle"];
         NSInteger n = [v respondsToSelector:@selector(integerValue)]
             ? [v integerValue] : kYTMULyricsStyleBraccato;
-        if (n < kYTMULyricsStyleSpotify || n > kYTMULyricsStyleBraccato)
+        if (n < kYTMULyricsStyleVitrine || n > kYTMULyricsStyleBraccato)
             n = kYTMULyricsStyleBraccato;
         cached = (YTMULyricsStyle)n;
         dirty = NO;
@@ -825,14 +826,14 @@ static YTMULyricsStyle YTMULyricsStyleMode(void) {
 }
 static CGFloat YTMULyricsStyleFontMax(void) {
     switch (YTMULyricsStyleMode()) {
-        case kYTMULyricsStyleSpotify: return 30.0;
+        case kYTMULyricsStyleVitrine: return 30.0;
         case kYTMULyricsStyleAppleMusic: return 36.0;
         default: return 34.0;
     }
 }
 static CGFloat YTMUStylePopScale(void) {
     switch (YTMULyricsStyleMode()) {
-        case kYTMULyricsStyleSpotify: return 1.0;
+        case kYTMULyricsStyleVitrine: return 1.0;
         case kYTMULyricsStyleAppleMusic: return 1.03;
         default: return YTMUPopScale;
     }
@@ -841,7 +842,7 @@ static CGFloat YTMUDistanceAlphaForStep(NSInteger step) {
     static const CGFloat spotify[6] = {1.0, 0.92, 0.85, 0.78, 0.72, 0.66};
     static const CGFloat apple[6]   = {1.0, 0.45, 0.38, 0.34, 0.32, 0.30};
     const CGFloat *ladder = YTMUDistanceLadder;
-    if (YTMULyricsStyleMode() == kYTMULyricsStyleSpotify) ladder = spotify;
+    if (YTMULyricsStyleMode() == kYTMULyricsStyleVitrine) ladder = spotify;
     else if (YTMULyricsStyleMode() == kYTMULyricsStyleAppleMusic) ladder = apple;
     if (step < 0) step = 0;
     if (step > YTMUDistanceLadderSteps) step = YTMUDistanceLadderSteps;
