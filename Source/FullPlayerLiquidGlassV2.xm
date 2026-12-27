@@ -79,6 +79,69 @@ static void ApplyDrop(UIView*v,CGFloat opacity,CGFloat radius,CGFloat dy){
 }
 static BOOL IsButton(UIView*v){return [v isKindOfClass:UIButton.class]||[NSStringFromClass(v.class) containsString:@"Button"];}
 static BOOL IsPlay(UIView*v){NSString*s=[NSString stringWithFormat:@"%@ %@",v.accessibilityLabel?:@"",v.accessibilityIdentifier?:@""].lowercaseString;return [s containsString:@"play"]||[s containsString:@"pause"];}
+// Bare-glyph transport, applied at the BUTTON level. Styling from the
+// controls view's layoutSubviews lost to the buttons themselves: they are
+// MDCButtons (play is the floating variant), and MDC/YT repaint the filled
+// circle, the scheme ink (the teal prev/next on a wine-red page) and the
+// stock glyph in the button's own layout pass, which runs after the
+// superview's. So the superview pass only picks roles; this helper does
+// the painting, and the MDCButton hooks below re-run it after %orig.
+// Ink is neutral white, matching shuffle/repeat and the footer row: the
+// song-accent tint is exactly what clashed, and the sampled mean's hue is
+// not reliable enough to ink the primary controls. Play glyph 44pt, skip
+// 32pt per the settled design; button frames (hit areas) are untouched.
+static void YTMUBareTransport(UIView *v, BOOL play, NSString *sym){
+    UIVisualEffectView *g=objc_getAssociatedObject(v,kGlass);
+    if(g)g.hidden=YES;
+    v.backgroundColor=UIColor.clearColor;
+    v.layer.backgroundColor=UIColor.clearColor.CGColor;
+    v.layer.borderWidth=0;
+    v.tintColor=UIColor.whiteColor;
+    if([v respondsToSelector:@selector(setInkColor:)])
+        ((void (*)(id,SEL,id))objc_msgSend)(v,@selector(setInkColor:),UIColor.whiteColor);
+    // The filled circle is not always backgroundColor: MDC paints it via a
+    // shape sublayer / background subview. Clear every non-glyph fill.
+    for(CALayer *layer in v.layer.sublayers){
+        if([layer isKindOfClass:[CAShapeLayer class]]){
+            ((CAShapeLayer *)layer).fillColor=UIColor.clearColor.CGColor;
+            ((CAShapeLayer *)layer).strokeColor=UIColor.clearColor.CGColor;
+        }
+    }
+    for(UIView *sub in v.subviews){
+        if([sub isKindOfClass:[UIImageView class]]||[sub isKindOfClass:[UILabel class]])continue;
+        sub.backgroundColor=UIColor.clearColor;
+        sub.layer.backgroundColor=UIColor.clearColor.CGColor;
+        for(CALayer *layer in sub.layer.sublayers){
+            if([layer isKindOfClass:[CAShapeLayer class]]){
+                ((CAShapeLayer *)layer).fillColor=UIColor.clearColor.CGColor;
+                ((CAShapeLayer *)layer).strokeColor=UIColor.clearColor.CGColor;
+            }
+        }
+    }
+    if(sym.length&&[v isKindOfClass:[UIButton class]]){
+        UIButton *b=(UIButton *)v;
+        UIImage *stored=objc_getAssociatedObject(v,&kGlyphKey);
+        if(b.currentImage!=stored){
+            UIImageSymbolConfiguration *cfg=[UIImageSymbolConfiguration configurationWithFont:[UIFont systemFontOfSize:(play?44.:32.) weight:UIFontWeightRegular]];
+            UIImage *img=[[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            if(img){
+                // All states: a highlighted/selected stock image would
+                // flash the filled-circle glyph back on touch/state swap.
+                [b setImage:img forState:UIControlStateNormal];
+                [b setImage:img forState:UIControlStateHighlighted];
+                [b setImage:img forState:UIControlStateSelected];
+                objc_setAssociatedObject(v,&kGlyphKey,img,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+        b.imageView.tintColor=UIColor.whiteColor;
+        b.imageView.contentMode=UIViewContentModeCenter;
+    }
+}
+static BOOL YTMUInPlayerControls(UIView *v){
+    for(UIView *u=v.superview;u;u=u.superview)
+        if([NSStringFromClass(u.class) isEqualToString:@"YTMPlayerControlsView"])return YES;
+    return NO;
+}
 static BOOL IsArtwork(UIView*v){Class c=NSClassFromString(@"YTImageView");return (c&&[v isKindOfClass:c])||([v isKindOfClass:UIImageView.class]&&((UIImageView*)v).image);}
 static BOOL KeepBg(NSString*n){return [n hasPrefix:@"YTMGradientScrim"]||[n hasPrefix:@"YTPlayerView"]||[n hasPrefix:@"MLHAMIO"]||[n hasPrefix:@"YTMVideoOverlay"]||[n hasPrefix:@"MPV"]||[n hasPrefix:@"YTVolumeBar"]||[n hasPrefix:@"YTVRCaptionOverlay"];}
 // The seek bar must be skipped as a SUBTREE, not as a node. YTMStoryboardScrubber
@@ -303,7 +366,23 @@ static UIView *YTMUFooterFindCast(UIView *root) {
         [UIView animateWithDuration:.4 delay:0 usingSpringWithDamping:.88 initialSpringVelocity:.2 options:UIViewAnimationOptionAllowUserInteraction animations:^{artwork.transform=CGAffineTransformIdentity;artwork.alpha=1;}completion:nil];
     }
 }
-- (void)viewDidLayoutSubviews{%orig;if(!PlayerV2()||CGRectGetWidth(self.view.bounds)<300)return;self.view.backgroundColor=UIColor.clearColor;[self.view setOpaque:NO];ClearRoot(self.view,0);
+- (void)viewDidLayoutSubviews{%orig;if(!PlayerV2()||CGRectGetWidth(self.view.bounds)<300)return;self.view.backgroundColor=UIColor.clearColor;[self.view setOpaque:NO];
+    // NPVC.view is only the bottom strip (title..transport); the carousel
+    // and header are siblings under the parent watch view. Painting the
+    // artwork field on the strip alone left a hard horizontal seam where
+    // the strip begins, right at the title. The field (and the clearing
+    // pass that lets it show through) therefore lives on the parent host,
+    // full-bleed behind every sibling; the associated object stays on
+    // self.view purely as storage so the spectrum tick finds it as before.
+    UIView *fieldHost=self.view;
+    @try{
+        id parent=[self valueForKey:@"parentViewController"];
+        if(parent&&[parent respondsToSelector:@selector(view)]){
+            UIView *pv=[parent valueForKey:@"view"];
+            if([pv isKindOfClass:[UIView class]]&&CGRectGetWidth(pv.bounds)>=300)fieldHost=pv;
+        }
+    }@catch(NSException*e){fieldHost=self.view;}
+    ClearRoot(fieldHost,0);
     // Vitrine-style artwork field: the cover itself, softened, fills the
     // player behind every control. One view, created once; the image only
     // swaps when the cached artwork pointer changes.
@@ -320,10 +399,11 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             [iv.layer addAnimation:drift forKey:@"ytmuFieldDrift"];
         }
         CAGradientLayer *grad=[CAGradientLayer layer]; grad.colors=@[(id)[UIColor colorWithWhite:0 alpha:.42].CGColor,(id)[UIColor colorWithWhite:0 alpha:.80].CGColor]; grad.locations=@[@0,@1]; grad.name=@"ytmuFieldGradient"; [field.layer addSublayer:grad];
-        [self.view insertSubview:field atIndex:0];
         objc_setAssociatedObject(self.view,kField,field,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    field.frame=self.view.bounds; field.hidden=!art;
+    if(field.superview!=fieldHost)[fieldHost insertSubview:field atIndex:0];
+    else [fieldHost sendSubviewToBack:field];
+    field.frame=fieldHost.bounds; field.hidden=!art;
     UIImageView *fieldImage=(UIImageView*)[field viewWithTag:7319];
     if(fieldImage){fieldImage.frame=field.bounds;UIImage *srcArt=objc_getAssociatedObject(fieldImage,&kFieldArtKey);if(srcArt!=art){objc_setAssociatedObject(fieldImage,&kFieldArtKey,art,OBJC_ASSOCIATION_RETAIN_NONATOMIC);fieldImage.image=art?YTMUBlurredArtwork(art):nil;}}
     for(CALayer *layer in field.layer.sublayers){ if([layer.name isEqualToString:@"ytmuFieldGradient"]) layer.frame=field.bounds; }
@@ -334,6 +414,7 @@ static UIView *YTMUFooterFindCast(UIView *root) {
     if (!strip) {
         strip = [[UIView alloc] init];
         strip.tag = 8577;
+        strip.hidden = YES;
         strip.userInteractionEnabled = NO;
         [field addSubview:strip];
         for (NSUInteger i = 0; i < 28; i++) {
@@ -350,8 +431,15 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             objc_setAssociatedObject(self.view, &kSpectrumLinkKey, link, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
-    strip.frame = CGRectMake(16, CGRectGetHeight(field.bounds) - 76, CGRectGetWidth(field.bounds) - 32, 56);
-    strip.hidden = !art;
+    // The strip stays anchored to the NPVC strip's bottom edge (now in
+    // host coordinates), not the full-bleed field's bottom, or it would
+    // land on the footer glyph row. It starts hidden and the tick only
+    // unhides it while a real level is present: at rest the 28 flat 3pt
+    // bars read as a dashed line straight through the transport row.
+    CGRect stripAnchor = (fieldHost == self.view) ? self.view.bounds
+        : [self.view convertRect:self.view.bounds toView:fieldHost];
+    strip.frame = CGRectMake(16, CGRectGetMaxY(stripAnchor) - 76, CGRectGetWidth(field.bounds) - 32, 56);
+    if (!art) strip.hidden = YES;
     // Vitrine-style in-place restyle (dump-verified hierarchy: NPVC.view
     // is the bottom strip; carousel/header/tab pages are siblings under
     // YTMWatchView). Native controls stay native -- we only declutter
@@ -442,8 +530,13 @@ static UIView *YTMUFooterFindCast(UIView *root) {
     UIView *field = objc_getAssociatedObject(self.view, kField);
     if (!field || field.hidden) return;
     UIView *strip = objc_getAssociatedObject(field, &kSpectrumKey);
-    if (!strip || strip.hidden) return;
+    if (!strip) return;
     float level = YTMUCurrentAudioLevel();
+    // No level source / silence: hide outright. Resting flat bars are
+    // indistinguishable from a dashed separator through the transport.
+    if (level < 0.03f) { strip.hidden = YES; return; }
+    strip.hidden = NO;
+    strip.alpha = MIN(1.0, 0.35 + level * 1.6);
     double pos = [g_activePlayer respondsToSelector:@selector(currentVideoMediaTime)] ? [g_activePlayer currentVideoMediaTime] : g_currentPlaybackTime;
     CGFloat W = CGRectGetWidth(strip.bounds), H = CGRectGetHeight(strip.bounds);
     NSUInteger n = strip.subviews.count;
@@ -678,16 +771,10 @@ static UIView *YTMUFooterFindCast(UIView *root) {
     // drop, not by size: the old 1.08x transform was rewritten on every layout
     // pass (YT animates this button itself, so it fought the tap animation) and
     // YT already draws it larger than its siblings.
-    // The RED on next/prev/pause was never this hook's glass (only Play got
-    // the accent): it is YT's own icon tint -- the button tintColor inherits
-    // into the template glyphs and YT's accent is red. Set the glyph ink in
-    // the same pass: the song's vivid accent when there is a sampled colour,
-    // plain white when there is not. tintColor reaches template subimages
-    // through the normal inheritance, so one write per button covers the
-    // glyph whatever view actually draws it.
-    CGFloat hInk = 0, sInk = 0, bInk = 0;
-    UIColor *ink = YTMUSongHue(YTMULGArtworkTint(), &hInk, &sInk, &bInk)
-        ? YTMUSongAccent(1.0) : UIColor.whiteColor;
+    // Ink and circle removal live in YTMUBareTransport (neutral white, no
+    // fill): the song-accent ink clashed with the page (teal prev/next on
+    // wine-red), and painting from here alone was overwritten by each
+    // MDCButton's own layout pass anyway -- see the hooks below.
     NSMutableArray<UIView *> *btns = [NSMutableArray array];
     for (UIView *v in self.subviews) { if (!IsButton(v) || v.hidden || CGRectGetWidth(v.bounds) < 34) continue; [btns addObject:v]; }
     [btns sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) { return a.center.x < b.center.x ? NSOrderedAscending : a.center.x > b.center.x ? NSOrderedDescending : NSOrderedSame; }];
@@ -706,14 +793,6 @@ static UIView *YTMUFooterFindCast(UIView *root) {
     if (!playBtn) for (UIView *v in btns) if (IsPlay(v)) { playBtn = v; break; }
     for (UIView *v in btns) {
         BOOL play = playBtn ? (v == playBtn) : IsPlay(v);
-        CGFloat d = MIN(CGRectGetWidth(v.bounds), CGRectGetHeight(v.bounds));
-        // Bare glyphs for every control incl. play (Vitrine
-        // PlayerControls: skip 32pt, play 44pt, no circle fill on any).
-        UIVisualEffectView *g = objc_getAssociatedObject(v, kGlass);
-        if (g) g.hidden = YES;
-        v.backgroundColor = UIColor.clearColor;
-        (void)d;
-        v.tintColor = ink;
         ApplyDrop(v, play ? .30 : .10, play ? 15 : 5, play ? 6 : 2);
         // Vitrine-style glyphs: one consistent SF Symbol set drawn over YT's
         // own buttons (actions untouched). Play/pause follows YT's label;
@@ -728,18 +807,43 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             if (vi + 1 == pi) sym = @"backward.fill";
             else if (vi == pi + 1) sym = @"forward.fill";
         }
-        if (sym.length && [v respondsToSelector:@selector(setImage:forState:)] && [v respondsToSelector:@selector(currentImage)]) {
-            UIImage *stored = objc_getAssociatedObject(v, &kGlyphKey);
-            if (((UIButton *)v).currentImage != stored) {
-                UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithFont:[UIFont systemFontOfSize:(play ? 34. : 28.) weight:UIFontWeightRegular]];
-                UIImage *img = [[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-                if (img) {
-                    [(UIButton *)v setImage:img forState:UIControlStateNormal];
-                    objc_setAssociatedObject(v, &kGlyphKey, img, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                }
-            }
-        }
+        YTMUBareTransport(v, play, sym);
     }
+}
+%end
+
+// The button-level half of bare transport. MDCButton (prev/next, per
+// Headers/YTMPlayerControlsView.h) and its floating subclass (play)
+// repaint circle fill, scheme ink and stock glyph inside their own
+// layoutSubviews, after the controls view's pass -- which is why the
+// white pause disc and teal skips survived the superview styling.
+// Re-apply after %orig, scoped strictly to the player controls subtree
+// so mini-player/header MDCButtons keep their own styling.
+@interface MDCButton:UIButton@end
+%hook MDCButton
+- (void)layoutSubviews{
+    %orig;
+    if(!PlayerV2()||!YTMUInPlayerControls(self))return;
+    NSString *label=[NSString stringWithFormat:@"%@ %@",self.accessibilityLabel?:@"",self.accessibilityIdentifier?:@""].lowercaseString;
+    NSString *cls=NSStringFromClass(self.class);
+    BOOL play=MIN(CGRectGetWidth(self.bounds),CGRectGetHeight(self.bounds))>=64
+        ||(IsPlay(self)&&![cls containsString:@"Shuffle"]&&![cls containsString:@"Loop"]
+           &&![label containsString:@"shuffle"]&&![label containsString:@"repeat"]&&![label containsString:@"loop"]);
+    NSString *sym=nil;
+    if(play)sym=([label containsString:@"pause"]||[label containsString:@"暫停"]||[label containsString:@"暂停"])?@"pause.fill":@"play.fill";
+    else if([label containsString:@"next"]||[label containsString:@"下一"])sym=@"forward.fill";
+    else if([label containsString:@"previous"]||[label containsString:@"prev"]||[label containsString:@"上一"])sym=@"backward.fill";
+    YTMUBareTransport(self,play,sym);
+}
+%end
+@interface MDCFloatingButton:MDCButton@end
+%hook MDCFloatingButton
+- (void)layoutSubviews{
+    %orig;
+    if(!PlayerV2()||!YTMUInPlayerControls(self))return;
+    NSString *label=[NSString stringWithFormat:@"%@ %@",self.accessibilityLabel?:@"",self.accessibilityIdentifier?:@""].lowercaseString;
+    NSString *sym=([label containsString:@"pause"]||[label containsString:@"暫停"]||[label containsString:@"暂停"])?@"pause.fill":@"play.fill";
+    YTMUBareTransport(self,YES,sym);
 }
 %end
 

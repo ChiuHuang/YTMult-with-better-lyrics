@@ -84,7 +84,22 @@ static char kTransportGlassKey, kVolumeGlassKey, kCloseGlassKey,
             kLyricGlassKey, kQueueGlassKey, kSingGlassKey;
 
 %hook YTMULyricsViewController
-- (void)viewDidLayoutSubviews{%orig;if(!YTMULyricsV2())return;if(self.artworkImageView){self.artworkImageView.frame=self.view.bounds;self.artworkImageView.contentMode=UIViewContentModeScaleAspectFill;}self.blurView.frame=self.view.bounds;self.blurView.alpha=.82;self.darkOverlay.frame=self.view.bounds;YTMULGApplyDither(self.view,self.darkOverlay,.48);self.tableView.backgroundColor=UIColor.clearColor;self.tableView.separatorStyle=UITableViewCellSeparatorStyleNone;self.tableView.showsVerticalScrollIndicator=NO;
+- (void)viewDidLayoutSubviews{%orig;if(!YTMULyricsV2())return;if(self.artworkImageView){self.artworkImageView.frame=self.view.bounds;self.artworkImageView.contentMode=UIViewContentModeScaleAspectFill;}self.blurView.frame=self.view.bounds;
+// Blur at FULL alpha: .82 leaked 18% of the sharp, aspect-fill-enlarged
+// cover through, so the face stayed recognisable and its dark hair side
+// formed a near-black block lyric contrast changed across (build 547
+// video). The wash (LyricsSheet YTMUBgOverlayColor) evens what remains.
+self.blurView.alpha=1.0;self.darkOverlay.frame=self.view.bounds;
+// Dither down from .48: the sage/red speckle was visible texture over
+// the lyrics, not anti-banding.
+YTMULGApplyDither(self.view,self.darkOverlay,.16);
+// One continuous backdrop behind header and lyrics: no separate header
+// band. The artwork/blur/wash already span view.bounds; make sure the
+// table header and the merged panels never paint their own background
+// over it, which is what drew the hard horizontal seam under the header.
+self.tableView.tableHeaderView.backgroundColor=UIColor.clearColor;
+if(self.landscapeArtPanel)self.landscapeArtPanel.backgroundColor=UIColor.clearColor;
+if(self.landscapeInfoPanel)self.landscapeInfoPanel.backgroundColor=UIColor.clearColor;self.tableView.backgroundColor=UIColor.clearColor;self.tableView.separatorStyle=UITableViewCellSeparatorStyleNone;self.tableView.showsVerticalScrollIndicator=NO;
     // Slow drift on the lyrics backdrop too (same 24s ease-in-out loop as
     // the player's field; once per view thanks to the key check).
     if(self.artworkImageView&&!UIAccessibilityIsReduceMotionEnabled()&&![self.artworkImageView.layer animationForKey:@"ytmuLyricsDrift"]){

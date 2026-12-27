@@ -261,9 +261,58 @@ static void YTMUStyleLyricsEntries(UIView *root) {
 // -ytmuPlaceLyricsBesideThreeDot sets that chip's cornerRadius to a full pill
 // on every pass, and the two would start fighting over views that used to be
 // out of each other's reach.
+// Let the host backdrop show through the player's own containers: an
+// opaque carousel/header background would re-draw the seam at its edge
+// even with the backdrop full-bleed. Same exemptions as the V2 player's
+// clearing pass (glyphs, labels, artwork, glass, scrubber subtree, and
+// our own backdrop/field tags stay untouched).
+static void YTMUClearPlayerHost(UIView *root, NSInteger depth) {
+    if (!root || depth > 7) return;
+    for (UIView *v in root.subviews) {
+        NSString *n = NSStringFromClass(v.class);
+        if ((v.tag >= 7318 && v.tag <= 7321) || v.tag == 8577) continue;
+        if ([n hasPrefix:@"YTMGradientScrim"] || [n hasPrefix:@"YTPlayerView"] ||
+            [n hasPrefix:@"MLHAMIO"] || [n hasPrefix:@"YTMVideoOverlay"] ||
+            [n hasPrefix:@"MPV"] || [n hasPrefix:@"YTVolumeBar"] ||
+            [n hasPrefix:@"YTVRCaptionOverlay"]) continue;
+        if ([v isKindOfClass:[UIVisualEffectView class]]) continue;
+        if ([n containsString:@"Slider"] || [n containsString:@"Scrubber"]) continue;
+        BOOL artwork = [v isKindOfClass:[UIImageView class]] && ((UIImageView *)v).image;
+        BOOL button = [v isKindOfClass:[UIButton class]] || [n containsString:@"Button"];
+        if (!artwork && ![v isKindOfClass:[UILabel class]] && !button) {
+            v.backgroundColor = UIColor.clearColor;
+            v.opaque = NO;
+        }
+        YTMUClearPlayerHost(v, depth + 1);
+    }
+}
 @interface YTMNowPlayingViewController:UIViewController@end
 %hook YTMNowPlayingViewController
-- (void)viewDidLayoutSubviews { %orig; if (CGRectGetWidth(self.view.bounds) < 300) return; YTMUApplyTheme(self.view, NO); }
+- (void)viewDidLayoutSubviews {
+    %orig;
+    if (CGRectGetWidth(self.view.bounds) < 300) return;
+    // NPVC.view is only the bottom strip (title..transport); painting the
+    // gradient/backdrop on it drew a hard-edged rectangle whose top edge
+    // sat right at the title, with flat page colour above it. Paint the
+    // parent watch view instead so one continuous backdrop runs behind
+    // header, carousel and controls, and clear the strip's own fill so
+    // it cannot cover the backdrop it now floats on. Falls back to
+    // self.view when there is no usable parent (early layout).
+    UIView *host = self.view;
+    @try {
+        id parent = [self valueForKey:@"parentViewController"];
+        if (parent && [parent respondsToSelector:@selector(view)]) {
+            UIView *pv = [parent valueForKey:@"view"];
+            if ([pv isKindOfClass:[UIView class]] && CGRectGetWidth(pv.bounds) >= 300) host = pv;
+        }
+    } @catch (NSException *e) { host = self.view; }
+    if (host != self.view) {
+        self.view.backgroundColor = UIColor.clearColor;
+        self.view.opaque = NO;
+        YTMUClearPlayerHost(host, 0);
+    }
+    YTMUApplyTheme(host, NO);
+}
 %end
 @interface YTMContentViewController:UIViewController@end
 %hook YTMContentViewController

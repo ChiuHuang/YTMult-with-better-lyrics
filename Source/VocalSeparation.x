@@ -242,7 +242,7 @@ BOOL YTMUSingUnlocked(void) {
     [_handle setImage:[UIImage systemImageNamed:@"mic.fill"] forState:UIControlStateNormal];
     _handle.tintColor = UIColor.whiteColor;
     _handle.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.9];
-    _handle.layer.cornerRadius = 25;
+    _handle.layer.cornerRadius = 22;
     _handle.layer.cornerCurve = kCACornerCurveContinuous;
     _handle.layer.borderWidth = 1;
     _handle.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.22].CGColor;
@@ -261,11 +261,17 @@ BOOL YTMUSingUnlocked(void) {
 }
 
 - (void)layoutForPlayerSize:(CGSize)size {
-    CGFloat width = self.isExpanded ? 196 : 52;
-    CGFloat height = self.isExpanded ? 176 : 52;
-    CGFloat top = MAX(80, MIN(size.height - height - 80, size.height * 0.52 - height * 0.5));
-    self.frame = CGRectMake(size.width - width - 10, top, width, height);
-    _handle.frame = CGRectMake(width - 52, (height - 52) * 0.5, 52, 52);
+    CGFloat width = self.isExpanded ? 196 : 44;
+    CGFloat height = self.isExpanded ? 176 : 44;
+    // Anchored to the title/chrome row at the top-right of the now-playing
+    // strip, clear of the scrubber and total-time label. The old vertical
+    // centre (52% of the strip) landed exactly on the progress bar. The
+    // expanded panel grows downward from the same anchor; it is a modal
+    // overlay with its own close button, so covering the rows below while
+    // open is intended, unlike the always-visible handle.
+    CGFloat top = 0;
+    self.frame = CGRectMake(size.width - width - 16, top, width, height);
+    _handle.frame = CGRectMake(width - 44, 0, 44, 44);
     _panel.frame = self.bounds;
     _title.frame = CGRectMake(16, 11, 100, 24);
     _close.frame = CGRectMake(width - 46, 8, 34, 30);
@@ -290,7 +296,7 @@ BOOL YTMUSingUnlocked(void) {
             _panel.hidden = YES;
             _panel.alpha = 1;
             _panel.transform = CGAffineTransformIdentity;
-            self.frame = CGRectMake(CGRectGetMaxX(self.frame) - 52, self.frame.origin.y, 52, 52);
+            self.frame = CGRectMake(CGRectGetMaxX(self.frame) - 44, self.frame.origin.y, 44, 44);
             _handle.hidden = NO;
         }];
         return;
