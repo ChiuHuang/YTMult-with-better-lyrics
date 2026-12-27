@@ -787,6 +787,67 @@ static YTMUDuetDisplay YTMUDuetDisplayMode(void) {
     return cached;
 }
 
+// Lyrics style (Settings > Lyrics > Display): Spotify / Apple Music /
+// braccato. braccato (better-lyrics/braccato, MIT) was the original
+// reference for this tweak's lyric rendering -- the parity block above
+// (37% rest, distance ladder, highlight fades, instrumental wave) is
+// derived from it -- so braccato is the default and the existing look.
+// Spotify flattens the ladder and drops the pop; Apple Music goes big
+// and bold with a hard active/inactive split. Chrome stays the merged
+// Spotify-shaped page in all three; the style drives the lyric rows.
+typedef NS_ENUM(NSInteger, YTMULyricsStyle) {
+    kYTMULyricsStyleSpotify = 0,
+    kYTMULyricsStyleAppleMusic = 1,
+    kYTMULyricsStyleBraccato = 2,
+};
+static YTMULyricsStyle YTMULyricsStyleMode(void) {
+    static dispatch_once_t once;
+    static BOOL dirty = YES;
+    static YTMULyricsStyle cached = kYTMULyricsStyleBraccato;
+    dispatch_once(&once, ^{
+        [[NSNotificationCenter defaultCenter]
+            addObserverForName:NSUserDefaultsDidChangeNotification
+                        object:nil
+                         queue:nil
+                    usingBlock:^(NSNotification *note) { dirty = YES; }];
+    });
+    if (dirty) {
+        id v = [[NSUserDefaults standardUserDefaults]
+            dictionaryForKey:@"YTMUltimate"][@"lyricsStyle"];
+        NSInteger n = [v respondsToSelector:@selector(integerValue)]
+            ? [v integerValue] : kYTMULyricsStyleBraccato;
+        if (n < kYTMULyricsStyleSpotify || n > kYTMULyricsStyleBraccato)
+            n = kYTMULyricsStyleBraccato;
+        cached = (YTMULyricsStyle)n;
+        dirty = NO;
+    }
+    return cached;
+}
+static CGFloat YTMULyricsStyleFontMax(void) {
+    switch (YTMULyricsStyleMode()) {
+        case kYTMULyricsStyleSpotify: return 30.0;
+        case kYTMULyricsStyleAppleMusic: return 36.0;
+        default: return 34.0;
+    }
+}
+static CGFloat YTMUStylePopScale(void) {
+    switch (YTMULyricsStyleMode()) {
+        case kYTMULyricsStyleSpotify: return 1.0;
+        case kYTMULyricsStyleAppleMusic: return 1.03;
+        default: return YTMUPopScale;
+    }
+}
+static CGFloat YTMUDistanceAlphaForStep(NSInteger step) {
+    static const CGFloat spotify[6] = {1.0, 0.92, 0.85, 0.78, 0.72, 0.66};
+    static const CGFloat apple[6]   = {1.0, 0.45, 0.38, 0.34, 0.32, 0.30};
+    const CGFloat *ladder = YTMUDistanceLadder;
+    if (YTMULyricsStyleMode() == kYTMULyricsStyleSpotify) ladder = spotify;
+    else if (YTMULyricsStyleMode() == kYTMULyricsStyleAppleMusic) ladder = apple;
+    if (step < 0) step = 0;
+    if (step > YTMUDistanceLadderSteps) step = YTMUDistanceLadderSteps;
+    return ladder[step];
+}
+
 // Pinyin / romanization, off unless asked for.
 //
 // The payload key is `romanization` and it arrives from three places (TTML
@@ -2416,7 +2477,7 @@ static void YTMUScrollTableToRow(UITableView *tv, NSInteger lyricsCount, NSInteg
     }];
 }
 static CGFloat YTMUFitFontSizeForLines(NSArray *lyrics, CGFloat rowWidth) {
-    UIFont *big = [UIFont boldSystemFontOfSize:YTMULyricFontSizeMax];
+    UIFont *big = [UIFont boldSystemFontOfSize:YTMULyricsStyleFontMax()];
     NSMutableArray<NSString *> *still = [NSMutableArray array];
     for (id l in lyrics) {
         if (![l isKindOfClass:[NSDictionary class]]) continue;
@@ -2436,9 +2497,9 @@ static CGFloat YTMUFitFontSizeForLines(NSArray *lyrics, CGFloat rowWidth) {
             [still addObject:display];
         }
     }
-    if (still.count == 0) return YTMULyricFontSizeMax;
+    if (still.count == 0) return YTMULyricsStyleFontMax();
 
-    for (CGFloat size = YTMULyricFontSizeMax; size >= YTMULyricFontSizeMin - 0.001; size -= 0.5) {
+    for (CGFloat size = YTMULyricsStyleFontMax(); size >= YTMULyricFontSizeMin - 0.001; size -= 0.5) {
         CGFloat step = floor(size * 2.0) / 2.0;
         UIFont *font = [UIFont boldSystemFontOfSize:step];
         NSMutableArray<NSString *> *next = [NSMutableArray array];
@@ -4219,6 +4280,9 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
         selector:@selector(ytmu_songDidChange:) name:@"YTMUSongDidChange" object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self
         selector:@selector(ytmu_lyricsDidLoad:) name:@"YTMULyricsDidLoad" object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+        selector:@selector(ytmu_defaultsChanged:)
+            name:NSUserDefaultsDidChangeNotification object:nil];
 
     self.displayLink = [CADisplayLink displayLinkWithTarget:self
                                                    selector:@selector(ytmu_tick)];
@@ -5247,7 +5311,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
         s_lyricFontSize = YTMUFitFontSizeForLines(newLyrics, fitWidth);
         self.fittedRowWidth = fitWidth;
     } else {
-        s_lyricFontSize = YTMULyricFontSizeMax;
+        s_lyricFontSize = YTMULyricsStyleFontMax();
         self.fittedRowWidth = 0;
     }
     BOOL hasTimestamp = NO;
@@ -5294,6 +5358,19 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     if (fabs(size - s_lyricFontSize) < 0.01) return;
     s_lyricFontSize = size;
     [self.tableView reloadData];
+}
+
+- (void)ytmu_defaultsChanged:(NSNotification *)note {
+    // Live style switch: refit type, reload rows, re-ink chrome.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.closing) return;
+        self.fittedRowWidth = 0;
+        [self ytmu_refitFontSize];
+        [self.tableView reloadData];
+        [self ytmu_refreshInk];
+        [self setNeedsLayout];
+        [self ytmu_tick];
+    });
 }
 
 - (void)ytmu_songDidChange:(NSNotification *)note {
@@ -5766,7 +5843,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
             } else {
                 newCell.lyricLabel.alpha = YTMUPopStartAlpha;
                 newCell.lyricLabel.transform =
-                    CGAffineTransformMakeScale(YTMUPopScale, YTMUPopScale);
+                    CGAffineTransformMakeScale(YTMUStylePopScale(), YTMUStylePopScale());
                 newCell.wipeLabel.transform = newCell.lyricLabel.transform;
                 [UIView animateWithDuration:YTMUTransitionDuration delay:0
                     options:UIViewAnimationOptionCurveEaseOut
@@ -5800,7 +5877,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
                 NSInteger distance = labs((NSInteger)ip.row - ladderAnchor);
                 NSInteger step = MIN(distance, YTMUDistanceLadderSteps);
                 [(YTMULyricsCell *)visible
-                    ytmu_setDistanceAlpha:YTMUDistanceLadder[step]];
+                    ytmu_setDistanceAlpha:YTMUDistanceAlphaForStep(step)];
             }
         }
     } else if (newActive.count > 0) {
@@ -5926,7 +6003,7 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
         if (!ip) continue;
         NSInteger distance = labs((NSInteger)ip.row - (NSInteger)indexPath.row);
         NSInteger step = MIN(distance, YTMUDistanceLadderSteps);
-        [(YTMULyricsCell *)visible ytmu_setDistanceAlpha:YTMUDistanceLadder[step]];
+        [(YTMULyricsCell *)visible ytmu_setDistanceAlpha:YTMUDistanceAlphaForStep(step)];
     }
     self.userScrolledLyrics = NO;
     YTMUScrollTableToRow(self.tableView, (NSInteger)self.lyrics.count,
@@ -9564,7 +9641,7 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
                     [newCell ytmu_fadeHighlightTo:1.0 duration:0.0];
                 } else {
                     newCell.lyricLabel.alpha = YTMUPopStartAlpha;
-                    newCell.lyricLabel.transform = CGAffineTransformMakeScale(YTMUPopScale, YTMUPopScale);
+                    newCell.lyricLabel.transform = CGAffineTransformMakeScale(YTMUStylePopScale(), YTMUStylePopScale());
                     newCell.wipeLabel.transform = newCell.lyricLabel.transform;
                     [UIView animateWithDuration:YTMUTransitionDuration delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
                         newCell.lyricLabel.alpha = 1.0;
@@ -9622,7 +9699,7 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
                 if (!ip) continue;
                 NSInteger distance = labs((NSInteger)ip.row - ladderAnchor);
                 NSInteger step = MIN(distance, YTMUDistanceLadderSteps);
-                [(YTMULyricsCell *)visible ytmu_setDistanceAlpha:YTMUDistanceLadder[step]];
+                [(YTMULyricsCell *)visible ytmu_setDistanceAlpha:YTMUDistanceAlphaForStep(step)];
             }
         }
     } else if (newActive.count > 0) {
@@ -9755,7 +9832,7 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
         // No layout yet (a payload arriving before the first pass). The maximum
         // is the safe answer -- it is what every short line wants -- and the first
         // layout pass re-fits via -ytmu_refitFontSizeForCurrentWidth.
-        s_lyricFontSize = YTMULyricFontSizeMax;
+        s_lyricFontSize = YTMULyricsStyleFontMax();
         self.fittedRowWidth = 0.0;
     }
 
@@ -10246,7 +10323,7 @@ static CGFloat YTMUAppendRevealedWords(UIBezierPath *path, NSArray *rects, NSInt
             if (!ip) continue;
             NSInteger distance = labs((NSInteger)ip.row - (NSInteger)indexPath.row);
             NSInteger step = MIN(distance, YTMUDistanceLadderSteps);
-            [(YTMULyricsCell *)visible ytmu_setDistanceAlpha:YTMUDistanceLadder[step]];
+            [(YTMULyricsCell *)visible ytmu_setDistanceAlpha:YTMUDistanceAlphaForStep(step)];
         }
         // A tap is always a far jump: settle on the tapped line now, so the
         // next tick does not animate a scroll from the pre-tap position and

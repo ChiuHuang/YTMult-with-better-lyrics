@@ -257,6 +257,7 @@ static NSString *YTMULangNativeName(NSString *code) {
         // centred) and label (a "Singer 2" marker above the line on each change)
         // -- so it is a segmented control, not an on/off. Source/LyricsSheet.x
         // reads the same key as YTMUDuetDisplayMode() and defaults to align.
+        @{@"title": @"Lyrics Style", @"desc": @"Spotify / Apple Music / Braccato lyric rendering", @"icon": @"textformat.size", @"key": @"", @"lyricsStyle": @YES},
         @{@"title": LOC(@"LYRICS_DUET"), @"desc": LOC(@"LYRICS_DUET_DESC"), @"icon": @"person.2.fill", @"key": @"", @"duetDisplay": @YES},
         // Pinyin / romanization. Off by default and NOT defaultOn: the payload
         // carries a reading for most CJK tracks, so leaving it on would print a
@@ -326,6 +327,22 @@ static NSString *YTMULangNativeName(NSString *code) {
         cell.detailTextLabel.text = it[@"desc"];
         cell.imageView.image = [UIImage systemImageNamed:it[@"icon"]];
         NSString *key = it[@"key"];
+        if ([it[@"lyricsStyle"] boolValue]) {
+            NSDictionary *prefs = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"YTMUltimate"];
+            id v = prefs[@"lyricsStyle"];
+            NSInteger mode = [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 2;
+            if (mode < 0 || mode > 2) mode = 2;
+            UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[
+                @"Spotify", @"Apple", @"Braccato"
+            ]];
+            seg.frame = CGRectMake(0, 0, 230, 30);
+            seg.selectedSegmentIndex = mode;
+            seg.accessibilityIdentifier = @"lyricsStyle";
+            seg.apportionsSegmentWidthsByContent = YES;
+            [seg addTarget:self action:@selector(lyricsStyleChanged:) forControlEvents:UIControlEventValueChanged];
+            cell.accessoryView = seg;
+            return cell;
+        }
         if ([it[@"duetDisplay"] boolValue]) {
             // Three segments, read straight from the pref. Absent key = align,
             // matching YTMUDuetDisplayMode()'s default, and anything out of
@@ -685,6 +702,12 @@ static NSString *YTMULangNativeName(NSString *code) {
 // -configureCell runs on every activation change and every scroll, so every
 // visible row recomputes its own marker or alignment within a moment of the
 // flip, and a row that was showing a marker drops it on the next pass.
+- (void)lyricsStyleChanged:(UISegmentedControl *)sender {
+    NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:[[NSUserDefaults standardUserDefaults] dictionaryForKey:@"YTMUltimate"]];
+    d[@"lyricsStyle"] = @(sender.selectedSegmentIndex);
+    [[NSUserDefaults standardUserDefaults] setObject:d forKey:@"YTMUltimate"];
+}
+
 - (void)duetDisplayChanged:(UISegmentedControl *)sender {
     NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:[[NSUserDefaults standardUserDefaults] dictionaryForKey:@"YTMUltimate"]];
     d[@"lyricsDuetDisplay"] = @(sender.selectedSegmentIndex);
