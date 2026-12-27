@@ -68,6 +68,12 @@ BOOL YTMUSingUnlocked(void) {
     YTMUSingRenderSetMode(nextMode);
     if (changed && nextMode != YTMUVocalSeparationModeNormal && YTMUSingUnlocked() && !YTMUSingRenderActive() && !YTMUSingServerModeEnabled() && !YTMUSingStreamIsActive())
         YTMUSingStreamSetActive(YES);
+    // Server mode: picking a stem is the prepare trigger, whichever
+    // surface picked it (mic cycle, bar, settings toggle). Cached stems
+    // return ready instantly; otherwise upload/poll starts now and the
+    // state is visible in settings and on the mic badge.
+    if (changed && nextMode != YTMUVocalSeparationModeNormal && YTMUSingUnlocked() && YTMUSingServerModeEnabled())
+        YTMUSingServerPrepare(nil, nil);
     if (changed) YTMUSingPlaybackTick();
     if (changed) [[NSNotificationCenter defaultCenter] postNotificationName:YTMUVocalSeparationModeDidChange object:self];
 }
@@ -325,14 +331,17 @@ BOOL YTMUSingUnlocked(void) {
 - (void)refreshSelection {
     YTMUVocalSeparationManager *manager = [YTMUVocalSeparationManager sharedInstance];
     NSInteger selected = manager.selectedMode;
-    _title.text = manager.isModelReady ? @"SING" : @"MODEL NEEDED";
+    BOOL server = YTMUSingServerModeEnabled();
+    // Server mode needs no local model; the title carries the prepare
+    // state so a tap is never a silent no-op.
+    _title.text = server ? [NSString stringWithFormat:@"SING · %@", YTMUSingServerState()]
+        : manager.isModelReady ? @"SING" : @"MODEL NEEDED";
     for (UIButton *button in _modeButtons) {
         BOOL active = button.tag == selected;
-        button.enabled = manager.isModelReady;
+        button.enabled = server || manager.isModelReady;
         button.backgroundColor = active ? [UIColor colorWithRed:0.66 green:0.90 blue:0.20 alpha:0.95] : UIColor.clearColor;
         [button setTitleColor:active ? [UIColor colorWithWhite:0.06 alpha:1] : [UIColor colorWithWhite:1 alpha:0.76] forState:UIControlStateNormal];
-        if (!manager.isModelReady) button.alpha = 0.45;
-        else button.alpha = 1;
+        button.alpha = button.enabled ? 1 : 0.45;
     }
 }
 

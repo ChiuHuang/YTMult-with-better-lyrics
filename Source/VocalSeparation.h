@@ -39,3 +39,20 @@ BOOL YTMUMusicHapticsServerModeEnabled(void);
 NSString *YTMUSingServerStemURL(NSString *videoID, NSInteger mode);
 NSString *YTMUSingServerHapticsURL(NSString *videoID);
 void YTMUSingServerPrepare(void (^progress)(NSString *state), void (^completion)(BOOL ready, NSString *detail));
+// Live server-prepare state for whichever surface asks (settings row, mic
+// badge): idle / uploading:NN / queued / processing:NN / downloading /
+// ready / failed / disabled / need_song / need_pairing / timeout. The
+// state belongs to YTMUSingServerStateVideoID; a different song reads idle
+// (or ready when both stems are already cached on-device).
+NSString *YTMUSingServerState(void);
+NSString *YTMUSingServerStateVideoID(void);
+BOOL YTMUSingServerBusy(void);
+BOOL YTMUSingServerStemsCached(NSString *videoID);
+// Server stem transport (VocalPlayerProbe.x): while a server stem owns
+// playback the original player is paused by us, so play/pause must drive
+// the stem instead. Returns YES when it handled the press.
+BOOL YTMUSingServerTogglePause(BOOL wantPause);
+BOOL YTMUSingServerStemActive(void);
+// Render tap stand-down (SingRenderTap.x): server mode must not also run
+// the local delay line + MDX worker. Set from the main thread.
+void YTMUSingRenderSetServerStandDown(BOOL standDown);

@@ -1671,20 +1671,57 @@ static void YTMUSingServerStore(NSString *vid, NSDictionary *urls, double expire
     [[NSUserDefaults standardUserDefaults] setObject:all forKey:kYTMUSingServerStemsKey];
 }
 
+// ---- Server prepare state machine ----
+// One prepare at a time, whoever asked (settings row, mic button). Extra
+// callers for the same song attach as waiters and get the same progress /
+// result; a caller for a different song re-runs once the current job ends.
+// The live state is readable from any surface so progress and errors are
+// never a silent no-op: idle / uploading:NN / queued / processing:NN /
+// downloading / ready / failed / disabled (404, server switch off) /
+// need_song / need_pairing (no token, or 401/403) / timeout.
+static NSString *sSingServerState = @"idle";
+static NSString *sSingServerVid;
+static BOOL sSingServerBusy;
+static NSMutableArray<NSDictionary *> *sSingServerWaiters;
+
+NSString *YTMUSingServerState(void) { return sSingServerState ?: @"idle"; }
+NSString *YTMUSingServerStateVideoID(void) { return sSingServerVid; }
+BOOL YTMUSingServerBusy(void) { return sSingServerBusy; }
+
+BOOL YTMUSingServerStemsCached(NSString *videoID) {
+    return videoID.length == 11
+        && YTMUSingServerCached(videoID, @"vocals")
+        && YTMUSingServerCached(videoID, @"instrumental");
+}
+
+static void YTMUSingServerSetState(NSString *vid, NSString *state) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (vid.length) sSingServerVid = [vid copy];
+        sSingServerState = [state copy];
+        for (NSDictionary *waiter in [sSingServerWaiters copy]) {
+            void (^progress)(NSString *) = (void (^)(NSString *))waiter[@"progress"];
+            if (progress && [waiter[@"vid"] isEqualToString:sSingServerVid]) progress(state);
+        }
+    });
+}
+
 // Download both stems + haptics into the on-device cache (the only cache),
-// then tell the server it may forget the job. Bytes land in .part files
-// and are renamed on completion so a half download never reads as cached.
-static void YTMUSingServerDownloadStems(NSString *vid, NSString *token, NSDictionary *urls, void (^done)(BOOL)) {
-    NSMutableArray<NSURL *> *todo = [NSMutableArray array];
+// then tell the server it may forget the job -- but only once every stem
+// is actually on disk. A failed download keeps the signed URLs usable
+// (playback streams them) and keeps the server job alive for a retry;
+// telling the server "done" early would delete the only copy.
+static void YTMUSingServerDownloadStems(NSString *vid, NSString *token, NSDictionary *urls, void (^done)(BOOL allCached)) {
+    NSMutableArray<NSArray<NSString *> *> *todo = [NSMutableArray array];
     for (NSString *stem in @[@"vocals", @"instrumental", @"haptics"]) {
         NSString *urlString = urls[stem];
         if ([urlString isKindOfClass:[NSString class]] && urlString.length && !YTMUSingServerCached(vid, stem))
-            [todo addObject:[NSURL URLWithString:urlString]];
+            [todo addObject:@[stem, urlString]];
     }
-    if (!todo.count) { if (done) done(YES); return; }
+    if (!todo.count) { if (done) done(YTMUSingServerStemsCached(vid)); return; }
     __block NSUInteger remaining = todo.count;
-    for (NSURL *url in todo) {
-        NSString *stem = [url.lastPathComponent stringByDeletingPathExtension];
+    for (NSArray<NSString *> *pair in todo) {
+        NSString *stem = pair[0];
+        NSURL *url = [NSURL URLWithString:pair[1]];
         NSString *dest = YTMUSingServerCachePath(vid, stem);
         NSString *tmp = [dest stringByAppendingString:@".part"];
         NSURLSessionDownloadTask *task = [[NSURLSession sharedSession] downloadTaskWithURL:url
@@ -1694,36 +1731,50 @@ static void YTMUSingServerDownloadStems(NSString *vid, NSString *token, NSDictio
                     && [[NSFileManager defaultManager] moveItemAtPath:location.path toPath:tmp error:nil];
                 if (ok) {
                     [[NSFileManager defaultManager] removeItemAtPath:dest error:nil];
-                    [[NSFileManager defaultManager] moveItemAtPath:tmp toPath:dest error:nil];
+                    ok = [[NSFileManager defaultManager] moveItemAtPath:tmp toPath:dest error:nil];
                 }
+                if (!ok) [[NSFileManager defaultManager] removeItemAtPath:tmp error:nil];
                 dispatch_async(dispatch_get_main_queue(), ^{
                     YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server stem %@ cached=%d", stem, ok]);
-                    if (--remaining == 0) {
-                        if (done) done(YES);
+                    if (--remaining > 0) return;
+                    BOOL allCached = YTMUSingServerStemsCached(vid);
+                    if (allCached) {
                         NSMutableURLRequest *forget = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"%@/api/sing/jobs/%@/done", YTMUApiBase(), vid]]
                                                                            cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15];
                         forget.HTTPMethod = @"POST";
                         [forget setValue:token forHTTPHeaderField:@"X-YTMU-Debug-Token"];
                         [[[NSURLSession sharedSession] dataTaskWithRequest:forget completionHandler:^(__unused NSData *d, __unused NSURLResponse *r, __unused NSError *e) {}] resume];
+                    } else {
+                        YTMUAudioNote(@"sing", @"Server stems not all cached; keeping server job for retry");
                     }
+                    if (done) done(allCached);
                 });
             }];
         [task resume];
     }
 }
 
+static NSString *YTMUSingServerStateForStatus(NSInteger status) {
+    if (status == 404) return @"disabled";
+    if (status == 401 || status == 403) return @"need_pairing";
+    return @"failed";
+}
+
 static void YTMUSingServerPoll(NSString *vid, NSString *token, NSUInteger attempts,
-                               void (^progress)(NSString *), void (^completion)(BOOL, NSString *)) {
-    void (^emit)(NSString *) = ^(NSString *state) {
-        if (progress) dispatch_async(dispatch_get_main_queue(), ^{ progress(state); });
-    };
-    void (^finish)(BOOL, NSString *) = ^(BOOL ready, NSString *detail) {
-        if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(ready, detail); });
-    };
+                               NSUInteger netFails, void (^finish)(BOOL, NSString *)) {
     NSMutableURLRequest *statusReq = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"%@/api/sing/jobs/%@", YTMUApiBase(), vid]]
                                                              cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:30];
     [statusReq setValue:token forHTTPHeaderField:@"X-YTMU-Debug-Token"];
     [[[NSURLSession sharedSession] dataTaskWithRequest:statusReq completionHandler:^(NSData *sdata, NSURLResponse *sresp, NSError *serror) {
+        NSInteger status = [sresp isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)sresp).statusCode : 0;
+        if (status >= 400) {
+            // 404 here is the server switch being off (or the job swept);
+            // it will never turn ready by polling, so say so at once.
+            NSString *state = YTMUSingServerStateForStatus(status);
+            YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server poll status=%ld state=%@", (long)status, state]);
+            finish(NO, state);
+            return;
+        }
         NSDictionary *sjson = sdata ? [NSJSONSerialization JSONObjectWithData:sdata options:0 error:nil] : nil;
         NSString *state = [sjson[@"state"] isKindOfClass:[NSString class]] ? sjson[@"state"] : nil;
         if ([state isEqualToString:@"ready"]) {
@@ -1731,128 +1782,258 @@ static void YTMUSingServerPoll(NSString *vid, NSString *token, NSUInteger attemp
             NSMutableDictionary *absolute = [NSMutableDictionary dictionary];
             for (NSString *key in @[@"vocals", @"instrumental", @"haptics"]) {
                 NSString *rel = [urls[key] isKindOfClass:[NSString class]] ? urls[key] : nil;
-                if (rel.length) absolute[key] = [[YTMUApiBase() stringByAppendingString:rel] copy];
+                if (rel.length) absolute[key] = [rel hasPrefix:@"http"] ? rel : [YTMUApiBase() stringByAppendingString:rel];
+            }
+            if (!absolute[@"vocals"] || !absolute[@"instrumental"]) {
+                YTMUAudioNote(@"sing", @"Server job ready but stem URLs missing");
+                finish(NO, @"failed");
+                return;
             }
             double expires = [sjson[@"expires_at"] doubleValue] > 0
                 ? [sjson[@"expires_at"] doubleValue]
                 : [[NSDate date] timeIntervalSince1970] + 3600;
             dispatch_async(dispatch_get_main_queue(), ^{ YTMUSingServerStore(vid, absolute, expires); });
             YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server job ready vid=%@ duration=%@", vid, sjson[@"duration"]]);
-            YTMUSingServerDownloadStems(vid, token, absolute, ^(__unused BOOL ok) {
-                emit(@"ready"); finish(YES, @"ready");
+            YTMUSingServerSetState(vid, @"downloading");
+            YTMUSingServerDownloadStems(vid, token, absolute, ^(__unused BOOL allCached) {
+                // Ready either way: cached stems play from disk, uncached
+                // ones stream from the signed URLs until they expire.
+                finish(YES, @"ready");
+                YTMUSingPlaybackTick();
             });
             return;
         }
-        if ([state isEqualToString:@"failed"] || attempts > 360) {
-            YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server job failed vid=%@ error=%@", vid, sjson[@"error"] ?: @"timeout"]);
-            emit(@"failed"); finish(NO, @"failed"); return;
+        if ([state isEqualToString:@"failed"]) {
+            YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server job failed vid=%@ error=%@", vid, sjson[@"error"] ?: @"unknown"]);
+            finish(NO, @"failed");
+            return;
+        }
+        if (attempts > 360) { // ~15 min of polling
+            YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server job timeout vid=%@", vid]);
+            finish(NO, @"timeout");
+            return;
+        }
+        if (!state.length) {
+            // Network blip or a body we cannot read: retry a few times,
+            // then fail honestly instead of spinning on processing:0.
+            if (netFails >= 5) {
+                YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server poll unreachable vid=%@ error=%@", vid, serror.localizedDescription]);
+                finish(NO, @"failed");
+                return;
+            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
+                           dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                YTMUSingServerPoll(vid, token, attempts + 1, netFails + 1, finish);
+            });
+            return;
         }
         double progressValue = [sjson[@"progress"] doubleValue];
-        emit([state isEqualToString:@"queued"] ? @"queued"
-             : [NSString stringWithFormat:@"processing:%.0f", progressValue]);
+        if (progressValue > 0 && progressValue <= 1) progressValue *= 100;
+        YTMUSingServerSetState(vid, [state isEqualToString:@"queued"] ? @"queued"
+            : [NSString stringWithFormat:@"processing:%.0f", MIN(100., MAX(0., progressValue))]);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
                        dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            YTMUSingServerPoll(vid, token, attempts + 1, progress, completion);
+            YTMUSingServerPoll(vid, token, attempts + 1, 0, finish);
         });
     }] resume];
 }
 
 void YTMUSingServerPrepare(void (^progress)(NSString *), void (^completion)(BOOL, NSString *)) {
-    void (^emit)(NSString *) = ^(NSString *state) {
-        if (progress) dispatch_async(dispatch_get_main_queue(), ^{ progress(state); });
-    };
-    void (^finish)(BOOL, NSString *) = ^(BOOL ready, NSString *detail) {
-        if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(ready, detail); });
-    };
     NSString *vid = YTMUResolveCurrentVideoID() ?: g_currentVideoID;
-    if (vid.length != 11) {
-        YTMUAudioNote(@"sing", @"Server prepare skipped: no video ID");
-        emit(@"need_song"); finish(NO, @"need_song"); return;
-    }
-    if (YTMUSingServerStemURL(vid, YTMUVocalSeparationModeBackgroundOnly)) {
-        emit(@"ready"); finish(YES, @"ready"); return;
-    }
-    NSString *token = YTMUDebugDeviceToken();
-    if (!token.length) {
-        YTMUAudioNote(@"sing", @"Server prepare skipped: device is not paired");
-        emit(@"need_pairing"); finish(NO, @"need_pairing"); return;
-    }
-    NSString *source = YTMULocalAudioPathForVideoID(vid) ?: YTMUSongAudioURL(vid);
-    if (!source.length) {
-        YTMUAudioNote(@"sing", @"Server prepare skipped: no local file or keyed stream");
-        emit(@"need_song"); finish(NO, @"need_song"); return;
-    }
-    double duration = [g_activePlayer respondsToSelector:@selector(currentVideoTotalMediaTime)]
-        ? [g_activePlayer currentVideoTotalMediaTime] : 0;
-    emit(@"uploading");
-    YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server prepare vid=%@ source=%@", vid,
-        YTMULocalAudioPathForVideoID(vid).length ? @"download" : @"stream"]);
-    dispatch_async(YTMUTapticConvertQueue(), ^{
-        // No on-device transcode: the already-compressed downloaded file
-        // goes up as-is, split into 3 parallel parts so the transfer runs
-        // at ~3x a single stream (the "5x" lever on this link is parallel
-        // streams, not a faster codec). Server assembles byte-identically.
-        NSData *audio = [NSData dataWithContentsOfFile:source];
-        if (audio.length < (NSUInteger)1024 * 1024) {
-            YTMUAudioNote(@"sing", @"Server prepare skipped: source too small or unreadable");
-            emit(@"failed"); finish(NO, @"failed"); return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (vid.length != 11) {
+            YTMUAudioNote(@"sing", @"Server prepare skipped: no video ID");
+            sSingServerState = @"need_song";
+            if (progress) progress(@"need_song");
+            if (completion) completion(NO, @"need_song");
+            return;
         }
-        NSString *uploadID = NSUUID.UUID.UUIDString;
-        NSUInteger parts = 3;
-        NSUInteger partSize = (audio.length + parts - 1) / parts;
-        __block NSUInteger remaining = parts;
-        __block BOOL failed = NO;
-        void (^partDone)(void) = ^{
-            if (--remaining > 0 || failed) return;
-            NSDictionary *mergeBody = @{@"upload_id": uploadID, @"filename": [vid stringByAppendingString:@".m4a"],
-                                        @"total_chunks": @(parts), @"ext": @".m4a",
-                                        @"duration": @(duration)};
-            NSMutableURLRequest *merge = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"%@/api/sing/jobs/%@/merge", YTMUApiBase(), vid]]
-                                                              cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:120];
-            merge.HTTPMethod = @"POST";
-            [merge setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-            [merge setValue:token forHTTPHeaderField:@"X-YTMU-Debug-Token"];
-            merge.HTTPBody = [NSJSONSerialization dataWithJSONObject:mergeBody options:0 error:nil];
-            [[[NSURLSession sharedSession] dataTaskWithRequest:merge completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-                NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
-                if (error || status >= 400) {
-                    YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server prepare merge failed status=%ld error=%@", (long)status, error.localizedDescription]);
-                    emit(status == 404 ? @"disabled" : @"failed");
-                    finish(NO, status == 404 ? @"disabled" : @"failed");
-                    return;
+        // Cache hit: both stems on disk = instant ready, no upload, no
+        // pairing needed. One stem only is NOT ready -- the other mode
+        // would silently do nothing.
+        if (YTMUSingServerStemsCached(vid)) {
+            sSingServerVid = [vid copy];
+            sSingServerState = @"ready";
+            if (progress) progress(@"ready");
+            if (completion) completion(YES, @"ready");
+            YTMUSingPlaybackTick();
+            return;
+        }
+        if (!sSingServerWaiters) sSingServerWaiters = [NSMutableArray array];
+        NSMutableDictionary *waiter = [NSMutableDictionary dictionary];
+        waiter[@"vid"] = vid;
+        if (progress) waiter[@"progress"] = [progress copy];
+        if (completion) waiter[@"completion"] = [completion copy];
+        [sSingServerWaiters addObject:waiter];
+        if (sSingServerBusy) {
+            // Attach to the running job; a different song re-runs after.
+            if (progress && [sSingServerVid isEqualToString:vid]) progress(YTMUSingServerState());
+            return;
+        }
+        sSingServerBusy = YES;
+        sSingServerVid = [vid copy];
+        __block BOOL finished = NO;
+        void (^finish)(BOOL, NSString *) = ^(BOOL ready, NSString *detail) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (finished) return;
+                finished = YES;
+                sSingServerBusy = NO;
+                sSingServerState = [detail copy];
+                NSArray<NSDictionary *> *waiters = [sSingServerWaiters copy];
+                [sSingServerWaiters removeAllObjects];
+                NSMutableArray<NSDictionary *> *rerun = [NSMutableArray array];
+                for (NSDictionary *w in waiters) {
+                    if ([w[@"vid"] isEqualToString:vid]) {
+                        void (^p)(NSString *) = (void (^)(NSString *))w[@"progress"];
+                        void (^c)(BOOL, NSString *) = (void (^)(BOOL, NSString *))w[@"completion"];
+                        if (p) p(detail);
+                        if (c) c(ready, detail);
+                    } else {
+                        [rerun addObject:w];
+                    }
                 }
-                YTMUSingServerPoll(vid, token, 0, progress, completion);
-            }] resume];
+                // A tap for another song during this job gets its own run
+                // now -- but only if that song is still the current one;
+                // otherwise its prepare would upload the wrong track.
+                NSString *current = YTMUResolveCurrentVideoID() ?: g_currentVideoID;
+                for (NSDictionary *w in rerun) {
+                    void (^c)(BOOL, NSString *) = (void (^)(BOOL, NSString *))w[@"completion"];
+                    if ([w[@"vid"] isEqualToString:current]) {
+                        YTMUSingServerPrepare((void (^)(NSString *))w[@"progress"], c);
+                    } else if (c) {
+                        c(NO, @"need_song");
+                    }
+                }
+            });
         };
-        for (NSUInteger i = 0; i < parts; i++) {
-            NSUInteger start = i * partSize;
-            NSUInteger len = MIN(partSize, audio.length - start);
-            NSData *chunk = [audio subdataWithRange:NSMakeRange(start, len)];
-            NSString *boundary = [NSString stringWithFormat:@"YTMU-%@", NSUUID.UUID.UUIDString];
-            NSMutableData *body = [NSMutableData data];
-            [body appendData:[[NSString stringWithFormat:@"--%@\r\nContent-Disposition: form-data; name=\"upload_id\"\r\n\r\n%@\r\n", boundary, uploadID] dataUsingEncoding:NSUTF8StringEncoding]];
-            [body appendData:[[NSString stringWithFormat:@"--%@\r\nContent-Disposition: form-data; name=\"index\"\r\n\r\n%lu\r\n", boundary, (unsigned long)i] dataUsingEncoding:NSUTF8StringEncoding]];
-            [body appendData:[[NSString stringWithFormat:@"--%@\r\nContent-Disposition: form-data; name=\"part\"; filename=\"part-%lu\"\r\nContent-Type: application/octet-stream\r\n\r\n", boundary, (unsigned long)i] dataUsingEncoding:NSUTF8StringEncoding]];
-            [body appendData:chunk];
-            [body appendData:[[NSString stringWithFormat:@"\r\n--%@--\r\n", boundary] dataUsingEncoding:NSUTF8StringEncoding]];
-            NSMutableURLRequest *upload = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"%@/api/sing/jobs/%@/part", YTMUApiBase(), vid]]
-                                                                cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:600];
-            upload.HTTPMethod = @"POST";
-            [upload setValue:[NSString stringWithFormat:@"multipart/form-data; boundary=%@", boundary] forHTTPHeaderField:@"Content-Type"];
-            [upload setValue:token forHTTPHeaderField:@"X-YTMU-Debug-Token"];
-            upload.HTTPBody = body;
-            [[[NSURLSession sharedSession] dataTaskWithRequest:upload completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-                NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
-                (void)data;
-                if (error || status < 200 || status >= 300) {
-                    YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server prepare part %lu failed status=%ld", (unsigned long)i, (long)status]);
-                    failed = YES;
-                    emit(@"failed"); finish(NO, @"failed");
+        NSString *token = YTMUDebugDeviceToken();
+        if (!token.length) {
+            YTMUAudioNote(@"sing", @"Server prepare skipped: device is not paired");
+            finish(NO, @"need_pairing");
+            return;
+        }
+        // Signed URLs from an earlier job still valid: just fetch the
+        // missing stems, no re-upload.
+        NSDictionary *entry = YTMUSingServerEntry(vid);
+        if (entry[@"vocals"] && entry[@"instrumental"]) {
+            YTMUSingServerSetState(vid, @"downloading");
+            YTMUSingServerDownloadStems(vid, token, entry, ^(__unused BOOL allCached) {
+                finish(YES, @"ready");
+                YTMUSingPlaybackTick();
+            });
+            return;
+        }
+        NSString *localPath = YTMULocalAudioPathForVideoID(vid);
+        NSString *streamURL = localPath.length ? nil : YTMUSongAudioURL(vid);
+        if (!localPath.length && !streamURL.length) {
+            YTMUAudioNote(@"sing", @"Server prepare skipped: no downloaded song or captured stream");
+            finish(NO, @"need_song");
+            return;
+        }
+        double duration = [g_activePlayer respondsToSelector:@selector(currentVideoTotalMediaTime)]
+            ? [g_activePlayer currentVideoTotalMediaTime] : 0;
+        YTMUSingServerSetState(vid, @"uploading:0");
+        YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server prepare vid=%@ source=%@", vid,
+            localPath.length ? @"download" : @"stream"]);
+        dispatch_async(YTMUTapticConvertQueue(), ^{
+            // Downloaded file goes up as-is. A captured stream URL is
+            // remote, so it is first pulled down and transcoded to AAC
+            // on-device (decode+encode only, no separation -- cheap even
+            // on the 13 Pro Max); uploading the URL string as a file was
+            // the old silent failure.
+            NSString *uploadPath = localPath;
+            NSString *tempPath = nil;
+            if (!uploadPath.length) {
+                tempPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                    [NSString stringWithFormat:@"ytmu-sing-%@.m4a", vid]];
+                [[NSFileManager defaultManager] removeItemAtPath:tempPath error:nil];
+                long rc = [MobileFFmpeg executeWithArguments:@[@"-y", @"-i", streamURL, @"-vn",
+                    @"-c:a", @"aac", @"-b:a", @"192k", tempPath]];
+                if (rc != 0) {
+                    YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server prepare stream fetch failed rc=%ld", rc]);
+                    finish(NO, @"need_song");
                     return;
                 }
-                partDone();
-            }] resume];
-        }
+                uploadPath = tempPath;
+            }
+            NSData *audio = [NSData dataWithContentsOfFile:uploadPath];
+            if (tempPath) [[NSFileManager defaultManager] removeItemAtPath:tempPath error:nil];
+            if (audio.length < (NSUInteger)256 * 1024) {
+                YTMUAudioNote(@"sing", @"Server prepare skipped: source too small or unreadable");
+                finish(NO, @"failed");
+                return;
+            }
+            NSString *ext = uploadPath.pathExtension.length ? [@"." stringByAppendingString:uploadPath.pathExtension] : @".m4a";
+            // 3 parallel parts so the transfer runs at ~3x a single stream
+            // (the lever on this link is parallel streams, not a codec).
+            // Server assembles byte-identically.
+            NSString *uploadID = NSUUID.UUID.UUIDString;
+            NSUInteger parts = 3;
+            NSUInteger partSize = (audio.length + parts - 1) / parts;
+            __block NSUInteger remaining = parts;
+            __block BOOL partFailed = NO;
+            NSLock *lock = [[NSLock alloc] init];
+            void (^partDone)(void) = ^{
+                [lock lock];
+                NSUInteger left = --remaining;
+                BOOL failed = partFailed;
+                [lock unlock];
+                YTMUSingServerSetState(vid, [NSString stringWithFormat:@"uploading:%lu",
+                    (unsigned long)((parts - left) * 100 / parts)]);
+                if (left > 0 || failed) return;
+                NSDictionary *mergeBody = @{@"upload_id": uploadID,
+                                            @"filename": [vid stringByAppendingString:ext],
+                                            @"total_chunks": @(parts), @"ext": ext,
+                                            @"duration": @(duration)};
+                NSMutableURLRequest *merge = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"%@/api/sing/jobs/%@/merge", YTMUApiBase(), vid]]
+                                                                  cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:120];
+                merge.HTTPMethod = @"POST";
+                [merge setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+                [merge setValue:token forHTTPHeaderField:@"X-YTMU-Debug-Token"];
+                merge.HTTPBody = [NSJSONSerialization dataWithJSONObject:mergeBody options:0 error:nil];
+                [[[NSURLSession sharedSession] dataTaskWithRequest:merge completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+                    NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+                    if (error || status >= 400) {
+                        YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server prepare merge failed status=%ld error=%@", (long)status, error.localizedDescription]);
+                        finish(NO, YTMUSingServerStateForStatus(status));
+                        return;
+                    }
+                    YTMUSingServerSetState(vid, @"queued");
+                    YTMUSingServerPoll(vid, token, 0, 0, finish);
+                }] resume];
+            };
+            for (NSUInteger i = 0; i < parts; i++) {
+                NSUInteger start = i * partSize;
+                NSUInteger len = MIN(partSize, audio.length - start);
+                NSData *chunk = [audio subdataWithRange:NSMakeRange(start, len)];
+                NSString *boundary = [NSString stringWithFormat:@"YTMU-%@", NSUUID.UUID.UUIDString];
+                NSMutableData *body = [NSMutableData data];
+                [body appendData:[[NSString stringWithFormat:@"--%@\r\nContent-Disposition: form-data; name=\"upload_id\"\r\n\r\n%@\r\n", boundary, uploadID] dataUsingEncoding:NSUTF8StringEncoding]];
+                [body appendData:[[NSString stringWithFormat:@"--%@\r\nContent-Disposition: form-data; name=\"index\"\r\n\r\n%lu\r\n", boundary, (unsigned long)i] dataUsingEncoding:NSUTF8StringEncoding]];
+                [body appendData:[[NSString stringWithFormat:@"--%@\r\nContent-Disposition: form-data; name=\"part\"; filename=\"part-%lu\"\r\nContent-Type: application/octet-stream\r\n\r\n", boundary, (unsigned long)i] dataUsingEncoding:NSUTF8StringEncoding]];
+                [body appendData:chunk];
+                [body appendData:[[NSString stringWithFormat:@"\r\n--%@--\r\n", boundary] dataUsingEncoding:NSUTF8StringEncoding]];
+                NSMutableURLRequest *upload = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"%@/api/sing/jobs/%@/part", YTMUApiBase(), vid]]
+                                                                    cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:600];
+                upload.HTTPMethod = @"POST";
+                [upload setValue:[NSString stringWithFormat:@"multipart/form-data; boundary=%@", boundary] forHTTPHeaderField:@"Content-Type"];
+                [upload setValue:token forHTTPHeaderField:@"X-YTMU-Debug-Token"];
+                upload.HTTPBody = body;
+                [[[NSURLSession sharedSession] dataTaskWithRequest:upload completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+                    NSInteger status = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+                    (void)data;
+                    if (error || status < 200 || status >= 300) {
+                        YTMUAudioNote(@"sing", [NSString stringWithFormat:@"Server prepare part %lu failed status=%ld", (unsigned long)i, (long)status]);
+                        [lock lock];
+                        partFailed = YES;
+                        [lock unlock];
+                        finish(NO, YTMUSingServerStateForStatus(status));
+                        return;
+                    }
+                    partDone();
+                }] resume];
+            }
+        });
     });
 }
 

@@ -41,7 +41,7 @@
     [self.tableView reloadData];
     __weak typeof(self) ws = self;
     self.refreshTimer = [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES block:^(NSTimer * _Nonnull timer) {
-        [ws.tableView reloadSections:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(1, 2)] withRowAnimation:UITableViewRowAnimationNone];
+        [ws.tableView reloadSections:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0, 3)] withRowAnimation:UITableViewRowAnimationNone];
     }];
 }
 
@@ -196,11 +196,11 @@
             cell.textLabel.text = LOC(@"SING_SERVER_PREPARE");
             cell.textLabel.textColor = [UIColor systemBlueColor];
             cell.textLabel.adjustsFontSizeToFitWidth = YES;
-            cell.detailTextLabel.text = self.hapticsServerStatusText ?: LOC(@"SING_SERVER_PREPARE_DESC");
+            cell.detailTextLabel.text = [self liveServerStatusText] ?: self.hapticsServerStatusText ?: LOC(@"SING_SERVER_PREPARE_DESC");
             cell.detailTextLabel.numberOfLines = 0;
             cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-            if (self.hapticsServerBusy) {
+            if (self.hapticsServerBusy || YTMUSingServerBusy()) {
                 UIActivityIndicatorView *activity = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
                 [activity startAnimating];
                 cell.accessoryView = activity;
@@ -250,11 +250,11 @@
             cell.textLabel.text = LOC(@"SING_SERVER_PREPARE");
             cell.textLabel.textColor = [UIColor systemBlueColor];
             cell.textLabel.adjustsFontSizeToFitWidth = YES;
-            cell.detailTextLabel.text = self.singServerStatusText ?: LOC(@"SING_SERVER_PREPARE_DESC");
+            cell.detailTextLabel.text = [self liveServerStatusText] ?: self.singServerStatusText ?: LOC(@"SING_SERVER_PREPARE_DESC");
             cell.detailTextLabel.numberOfLines = 0;
             cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-            if (self.singServerBusy) {
+            if (self.singServerBusy || YTMUSingServerBusy()) {
                 UIActivityIndicatorView *activity = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
                 [activity startAnimating];
                 cell.accessoryView = activity;
@@ -438,6 +438,8 @@
     d[sing ? @"singProcessingServer" : @"musicHapticsProcessingServer"] = @(server);
     [defaults setObject:d forKey:@"YTMUltimate"];
     if (sing) {
+        if (server && [YTMUVocalSeparationManager sharedInstance].selectedMode != YTMUVocalSeparationModeNormal)
+            YTMUSingServerPrepare(nil, nil);
         YTMUSingPlaybackTick();
         [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:1]
                       withRowAnimation:UITableViewRowAnimationAutomatic];
@@ -449,12 +451,23 @@
 }
 
 - (NSString *)serverStatusTextForState:(NSString *)state {
-    if (!state.length) return LOC(@"SING_SERVER_PREPARE_DESC");
-    if ([state isEqualToString:@"uploading"]) return LOC(@"SING_SERVER_UPLOADING");
+    if (!state.length || [state isEqualToString:@"idle"]) return LOC(@"SING_SERVER_PREPARE_DESC");
+    if ([state hasPrefix:@"uploading"]) {
+        double pct = [state containsString:@":"] ? [[state substringFromIndex:10] doubleValue] : 0;
+        return pct > 0 ? [NSString stringWithFormat:@"%@ %.0f%%", LOC(@"SING_SERVER_UPLOADING"), pct]
+                       : LOC(@"SING_SERVER_UPLOADING");
+    }
     if ([state isEqualToString:@"queued"]) return LOC(@"SING_SERVER_QUEUED");
+    if ([state isEqualToString:@"downloading"]) return @"Downloading stems…";
     if ([state isEqualToString:@"ready"]) return LOC(@"SING_SERVER_READY");
-    if ([state isEqualToString:@"failed"]) return LOC(@"SING_SERVER_FAILED");
-    if ([state isEqualToString:@"disabled"]) return LOC(@"SING_SERVER_DISABLED");
+    // Errors say what to do next instead of failing silently: retry, or
+    // fall back to This iPhone processing.
+    if ([state isEqualToString:@"failed"])
+        return [NSString stringWithFormat:@"%@ — tap to retry, or switch to This iPhone", LOC(@"SING_SERVER_FAILED")];
+    if ([state isEqualToString:@"timeout"])
+        return @"Server timed out — tap to retry, or switch to This iPhone";
+    if ([state isEqualToString:@"disabled"])
+        return [NSString stringWithFormat:@"%@ — enable sing.server_enabled on the server, or switch to This iPhone", LOC(@"SING_SERVER_DISABLED")];
     if ([state isEqualToString:@"need_song"]) return LOC(@"SING_SERVER_NEED_SONG");
     if ([state isEqualToString:@"need_pairing"]) return LOC(@"SING_SERVER_NEED_PAIRING");
     if ([state hasPrefix:@"processing:"]) {
@@ -462,6 +475,20 @@
         return [NSString stringWithFormat:LOC(@"SING_SERVER_PROCESSING_FORMAT"), pct];
     }
     return state;
+}
+
+// Live state from the shared prepare machine, so progress started from
+// the mic button (or a cache hit) shows here without tapping Prepare.
+- (NSString *)liveServerStatusText {
+    NSString *vid = YTMUResolveCurrentVideoID();
+    if (vid.length == 11 && YTMUSingServerStemsCached(vid))
+        return [NSString stringWithFormat:@"%@ (cached on this iPhone)", LOC(@"SING_SERVER_READY")];
+    NSString *state = YTMUSingServerState();
+    if (!state.length || [state isEqualToString:@"idle"]) return nil;
+    if (vid.length == 11 && YTMUSingServerStateVideoID().length
+        && ![YTMUSingServerStateVideoID() isEqualToString:vid] && !YTMUSingServerBusy())
+        return nil; // state belongs to another song
+    return [self serverStatusTextForState:state];
 }
 
 - (void)prepareServerProcessingForHaptics:(BOOL)haptics {
@@ -647,7 +674,7 @@
     NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:[defaults dictionaryForKey:@"YTMUltimate"]];
     YTMUVocalSeparationManager *manager = [YTMUVocalSeparationManager sharedInstance];
     if (sender.isOn && manager.selectedMode == YTMUVocalSeparationModeNormal) {
-        manager.selectedMode = YTMUVocalSeparationModeVocalOnly;
+        manager.selectedMode = YTMUVocalSeparationModeBackgroundOnly;
     } else if (!sender.isOn) {
         manager.selectedMode = YTMUVocalSeparationModeNormal;
     }

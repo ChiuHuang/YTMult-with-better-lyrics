@@ -3210,6 +3210,9 @@ static BOOL YTMUTryTapPlayPauseIn(UIView *view, NSInteger depth) {
     return NO;
 }
 static BOOL YTMUTransportPlayPause(BOOL isPlaying) {
+    // Server Sing: the original is paused by us and a stem player owns
+    // the sound, so the press drives the stem (VocalPlayerProbe.x).
+    if (YTMUSingServerTogglePause(isPlaying)) return YES;
     // Drive playback through the player directly: explicit pause/play based
     // on our tracked state beats toggle selectors that may not exist on the
     // current now-playing VC. Player first, now-playing VC as fallback.
@@ -3281,11 +3284,11 @@ static void YTMUMergedSingCycleMode(void) {
         ? YTMUVocalSeparationModeVocalOnly
         : YTMUVocalSeparationModeNormal;
     mgr.selectedMode = next;
-    if (next != YTMUVocalSeparationModeNormal && !YTMUSingRenderActive()) {
+    if (next != YTMUVocalSeparationModeNormal) {
         if (YTMUSingServerModeEnabled()) {
-            if (!YTMUSingServerStemURL(g_currentVideoID, next))
-                YTMUSingServerPrepare(nil, nil);
-        } else {
+            // Deduped + cache-aware inside; state shows on the badge.
+            YTMUSingServerPrepare(nil, nil);
+        } else if (!YTMUSingRenderActive()) {
             [mgr loadModelIfAvailableWithCompletion:nil];
             if (!YTMUSingStreamIsActive()) YTMUSingStreamSetActive(YES);
         }
@@ -3312,6 +3315,26 @@ static void YTMURefreshMergedSingButton(UIButton *button, UIView *refView) {
     if (badge) {
         badge.hidden = !stem;
         badge.text = instrumental ? @"伴奏" : vocals ? @"人聲" : nil;
+        if (stem && YTMUSingServerModeEnabled()
+            && !YTMUSingServerStemsCached(g_currentVideoID)) {
+            // Not ready yet: the badge says why instead of pretending
+            // the stem is playing. Ready/cached keeps 伴奏/人聲.
+            NSString *state = YTMUSingServerState();
+            if ([state hasPrefix:@"uploading:"])
+                badge.text = [NSString stringWithFormat:@"上傳%@%%", [state substringFromIndex:10]];
+            else if ([state hasPrefix:@"processing:"])
+                badge.text = [NSString stringWithFormat:@"處理%@%%", [state substringFromIndex:11]];
+            else if ([state isEqualToString:@"queued"]) badge.text = @"排隊中";
+            else if ([state isEqualToString:@"downloading"]) badge.text = @"下載中";
+            else if ([state isEqualToString:@"failed"]) badge.text = @"失敗";
+            else if ([state isEqualToString:@"timeout"]) badge.text = @"逾時";
+            else if ([state isEqualToString:@"disabled"]) badge.text = @"已關閉";
+            else if ([state isEqualToString:@"need_pairing"]) badge.text = @"未配對";
+            else if ([state isEqualToString:@"need_song"]) badge.text = @"需下載";
+            else if (![state isEqualToString:@"ready"]) badge.text = @"準備中";
+            button.accessibilityLabel = [NSString stringWithFormat:@"Sing: %@ (%@)",
+                instrumental ? @"Instrumental" : @"Vocals", state];
+        }
         badge.textColor = accent;
         [button bringSubviewToFront:badge];
     }

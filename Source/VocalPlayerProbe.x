@@ -35,18 +35,51 @@ static NSString *sRemoteVid, *sRemoteStatus;
 static NSInteger sRemoteMode = -1;
 static NSString *sRemoteURL;
 static BOOL sRemotePausedByUs;
+static BOOL sRemoteUserPaused;
 static double sRemotePausePos, sRemotePauseAt, sRemoteStartPos, sRemoteStartAt;
 static double sRemoteLastYTPos = -1, sRemoteLastYTAt;
 
+BOOL YTMUSingServerStemActive(void) { return sRemote != nil; }
+
+// Play/pause while a server stem owns playback: the original is paused by
+// us, so a transport press must drive the stem. Without this the merged
+// play button just re-plays the original, the tick re-pauses it, and the
+// stem can never be paused.
+BOOL YTMUSingServerTogglePause(BOOL wantPause) {
+    if (!sRemote) return NO;
+    if (wantPause == sRemoteUserPaused) return YES;
+    sRemoteUserPaused = wantPause;
+    double pos = CMTimeGetSeconds(sRemote.currentTime);
+    if (wantPause) {
+        [sRemote pause];
+        YTMUDebugDeviceNoteLog(@"sing", [NSString stringWithFormat:@"Server stem paused by user time=%.2f", pos]);
+    } else {
+        sRemoteStartPos = MAX(0., isfinite(pos) ? pos : sRemoteStartPos);
+        sRemoteStartAt = CACurrentMediaTime();
+        [sRemote play];
+        YTMUDebugDeviceNoteLog(@"sing", [NSString stringWithFormat:@"Server stem resumed by user time=%.2f", sRemoteStartPos]);
+    }
+    return YES;
+}
+
 static void YTMURemoteStop(BOOL resume) {
     BOOL sameTrack = [sRemoteVid isEqualToString:g_currentVideoID];
+    double stemPos = sRemote ? CMTimeGetSeconds(sRemote.currentTime) : NAN;
+    BOOL wasUserPaused = sRemoteUserPaused;
     if (sRemote) [sRemote pause];
     sRemote = nil;
     sRemoteVid = nil;
     sRemoteURL = nil;
     sRemoteMode = -1;
-    if (resume && sameTrack && sRemotePausedByUs && [g_activePlayer respondsToSelector:@selector(play)])
-        [g_activePlayer play];
+    sRemoteUserPaused = NO;
+    if (resume && sameTrack && sRemotePausedByUs) {
+        // Hand the original back at the position the stem reached, not
+        // the stale spot where we paused it minutes ago.
+        if (isfinite(stemPos) && stemPos > 0 && fabs(stemPos - sRemotePausePos) > 0.5)
+            [[NSNotificationCenter defaultCenter] postNotificationName:@"YTMUSeekToTime" object:@(stemPos)];
+        if (!wasUserPaused && [g_activePlayer respondsToSelector:@selector(play)])
+            [g_activePlayer play];
+    }
     sRemotePausedByUs = NO;
 }
 
@@ -73,22 +106,22 @@ static BOOL YTMUSingServerTick(void) {
     }
     sMode = mode;
     if (sRemote && ![sRemoteVid isEqualToString:vid]) YTMURemoteStop(YES);
-    // Mode switch on the shared bar: swap the item in place at the current
-    // position instead of rebuilding the player. replaceCurrentItem keeps
-    // the player alive (and its time base), so vocals <-> instrumental is
-    // a continuous slide, not a restart.
+    // Mode switch on the shared bar: swap the item in place at the STEM's
+    // current position (the original's clock is frozen where we paused
+    // it; using it would jump back minutes). replaceCurrentItem keeps
+    // the player alive, so vocals <-> instrumental is a continuous slide.
     if (sRemote && sRemoteMode != mode && ![sRemoteURL isEqualToString:urlString]) {
-        double pos = YTMUSingVideoTime();
+        double pos = CMTimeGetSeconds(sRemote.currentTime);
+        if (!isfinite(pos)) pos = YTMUSingVideoTime();
         AVPlayerItem *item = [AVPlayerItem playerItemWithURL:[NSURL URLWithString:urlString]];
         if (item) {
             [sRemote replaceCurrentItemWithPlayerItem:item];
             [sRemote seekToTime:CMTimeMakeWithSeconds(MAX(0., pos), NSEC_PER_SEC)];
-            [sRemote play];
+            if (!sRemoteUserPaused) [sRemote play];
             sRemoteURL = [urlString copy];
             sRemoteMode = mode;
             sRemoteStartPos = MAX(0., pos);
             sRemoteStartAt = CACurrentMediaTime();
-            sRemotePausePos = pos;
             YTMUDebugDeviceNoteLog(@"sing", [NSString stringWithFormat:@"Server stem switched in place mode=%ld time=%.2f", (long)mode, pos]);
         }
     }
@@ -117,6 +150,7 @@ static BOOL YTMUSingServerTick(void) {
         sRemoteVid = [vid copy];
         sRemoteURL = [urlString copy];
         sRemoteMode = mode;
+        sRemoteUserPaused = NO;
         sRemoteStartPos = MAX(0., yt);
         sRemoteStartAt = now;
         sRemotePausePos = yt;
@@ -127,12 +161,17 @@ static BOOL YTMUSingServerTick(void) {
     }
     double remotePos = CMTimeGetSeconds(sRemote.currentTime);
     double remoteDur = sRemote.currentItem ? CMTimeGetSeconds(sRemote.currentItem.duration) : NAN;
-    if (isfinite(remoteDur) && remoteDur > 0 && isfinite(remotePos) && remotePos >= remoteDur - 0.2) {
+    // The lyrics/progress clock follows what is actually heard. The
+    // original is paused, so without this the merged page freezes.
+    if (isfinite(remotePos) && remotePos >= 0) g_currentPlaybackTime = remotePos;
+    if (!sRemoteUserPaused && isfinite(remoteDur) && remoteDur > 0 && isfinite(remotePos) && remotePos >= remoteDur - 0.2) {
         YTMURemoteStop(YES);
         YTMURemoteStatus(@"Server stem ended; original resumed", yt, 0);
         return YES;
     }
     if (fabs(yt - sRemotePausePos) > 0.5) {
+        // A seek on the (paused) original: move the stem there. Works
+        // while user-paused too; the stem just stays paused at the target.
         [sRemote seekToTime:CMTimeMakeWithSeconds(MAX(0., yt), NSEC_PER_SEC)];
         sRemotePausePos = yt;
         sRemoteStartPos = MAX(0., yt);
@@ -142,14 +181,27 @@ static BOOL YTMUSingServerTick(void) {
     NSDictionary *info = MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo;
     if ([info[MPNowPlayingInfoPropertyPlaybackRate] doubleValue] > 0
         && [g_activePlayer respondsToSelector:@selector(pause)]) {
+        // Play pressed on the original (native UI / lock screen): take it
+        // as "resume the stem" and re-pause the original. Only realign if
+        // the original actually moved (seek-then-play); its frozen pause
+        // position must not drag the stem backwards.
         double p = YTMUSingVideoTime();
         [g_activePlayer pause];
-        sRemotePausePos = p;
-        [sRemote seekToTime:CMTimeMakeWithSeconds(MAX(0., p), NSEC_PER_SEC)];
-        sRemoteStartPos = MAX(0., p);
+        if (fabs(p - sRemotePausePos) > 0.5) {
+            sRemotePausePos = p;
+            [sRemote seekToTime:CMTimeMakeWithSeconds(MAX(0., p), NSEC_PER_SEC)];
+            sRemoteStartPos = MAX(0., p);
+        } else if (isfinite(remotePos)) {
+            sRemoteStartPos = MAX(0., remotePos);
+        }
         sRemoteStartAt = now;
-        YTMURemoteStatus(@"Server stem realigned after play", p, 0);
+        if (sRemoteUserPaused) {
+            sRemoteUserPaused = NO;
+            [sRemote play];
+        }
+        YTMURemoteStatus(@"Server stem realigned after play", sRemoteStartPos, 0);
     }
+    if (sRemoteUserPaused) return YES;
     if (sRemote.currentItem.status == AVPlayerItemStatusReadyToPlay
         && sRemote.timeControlStatus != AVPlayerTimeControlStatusPlaying) [sRemote play];
     double expected = sRemoteStartPos + (now - sRemoteStartAt);
@@ -263,9 +315,24 @@ void YTMUSingDebugPlay(void) {
 }
 
 void YTMUSingPlaybackTick(void) {
+    // Server mode first, even if a render tap attached earlier: the tap
+    // stands down to passthrough in server mode (SingRenderTap.x), and
+    // switching back to This iPhone must still stop/resume the stem.
+    // Checking the tap first used to make server Sing unreachable
+    // whenever the tap was live.
+    YTMUSingRenderSetServerStandDown(YTMUSingServerModeEnabled());
+    if (YTMUSingServerModeEnabled()) {
+        if (sTestVid) sTestVid = nil;
+        YTMUSingServerTick();
+        return;
+    }
     // Render-chain Sing owns playback while its tap is live; the
     // second-player paths below would double the stem.
-    if (YTMUSingRenderActive()) return;
+    if (YTMUSingRenderActive()) {
+        // Still give a server stem its stop/resume on the way out.
+        YTMUSingServerTick();
+        return;
+    }
     if (sTestVid && (!YTMUSingUnlocked() || !YTMUSingStreamIsActive() || ![sTestVid isEqualToString:g_currentVideoID] || CACurrentMediaTime()>=(sTestDeadline ?: sTestStartBy))) {
         YTMUDebugDeviceNoteLog(@"sing", sTestDeadline ? @"Debug test finished" : @"Debug test ended before stem start");
         sTestVid=nil;

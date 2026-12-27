@@ -39,6 +39,7 @@ static atomic_ullong sWritePos;    // frames written (render thread)
 static atomic_ullong sReadPos;     // frames played (render thread)
 static atomic_ullong sSeparatedUpTo; // frames with vocals ready (worker)
 static atomic_bool sTapLive;
+static atomic_bool sServerStandDown; // server Sing owns playback: no delay line, no MDX
 static atomic_bool sFlushed;
 static double sRate = 44100;
 static NSUInteger sChannels = 2;
@@ -56,9 +57,25 @@ static unsigned long long YTMUSingLeadFrames(void) {
     return (unsigned long long)llround(YTMU_SING_LEAD_SECONDS * sRate);
 }
 
-BOOL YTMUSingRenderActive(void) { return atomic_load(&sTapLive); }
+static void YTMUSingFlush(void);
+BOOL YTMUSingRenderActive(void) { return atomic_load(&sTapLive) && !atomic_load(&sServerStandDown); }
+void YTMUSingRenderSetServerStandDown(BOOL standDown) {
+    BOOL was = atomic_exchange(&sServerStandDown, standDown);
+    if (was != standDown) {
+        // Drop the held lead either way: entering server mode must not
+        // keep delaying the original, leaving it must not replay a
+        // stale lead from before the switch.
+        atomic_store(&sWritePos, 0);
+        atomic_store(&sReadPos, 0);
+        atomic_store(&sSeparatedUpTo, 0);
+        YTMUSingFlush();
+        YTMUDebugDeviceNoteLog(@"sing", standDown
+            ? @"Render tap standing down (server mode)"
+            : @"Render tap resuming (local mode)");
+    }
+}
 double YTMUSingRenderLeadSeconds(void) {
-    if (!atomic_load(&sTapLive)) return 0;
+    if (!atomic_load(&sTapLive) || atomic_load(&sServerStandDown)) return 0;
     unsigned long long w = atomic_load(&sWritePos);
     unsigned long long r = atomic_load(&sReadPos);
     if (w <= r) return 0;
@@ -87,7 +104,7 @@ static void YTMUSingWorkerMain(void) {
         float *iR = malloc(YTMUMDXWindowFrames * sizeof(float));
         while (YES) {
             @autoreleasepool {
-                if (!atomic_load(&sTapLive)) { [NSThread sleepForTimeInterval:0.2]; continue; }
+                if (!atomic_load(&sTapLive) || atomic_load(&sServerStandDown)) { [NSThread sleepForTimeInterval:0.2]; continue; }
                 YTMUVocalSeparationManager *mgr = [YTMUVocalSeparationManager sharedInstance];
                 unsigned long long write = atomic_load(&sWritePos);
                 unsigned long long read = atomic_load(&sReadPos);
@@ -193,6 +210,10 @@ static void YTMUSingTapProcess(MTAudioProcessingTapRef tap, CMItemCount numberFr
     OSStatus status = MTAudioProcessingTapGetSourceAudio(tap, numberFrames, bufferListInOut,
                                                          flagsOut, &timeRange, numberFramesOut);
     if (status != noErr || !sMixRing || sChannels < 1 || sChannels > 2) return;
+    // Server mode: dry passthrough, no delay line. The server stem
+    // player owns the sound; holding the mix here would delay the
+    // original and run MDX on a phone that chose Server to avoid it.
+    if (atomic_load(&sServerStandDown)) { sExpectedTime = -1; return; }
     // Seek / track change: the source clock jumps, the held lead is
     // from before it and goes (Vitrine flushes on seek for the same
     // reason). The lead then refills dry-then-separated as at start.
@@ -293,7 +314,7 @@ static MTAudioProcessingTapRef YTMUSingCreateTap(void) {
 
 static char kYTMUSingTapAttachedKey;
 static void YTMUSingAttachTap(AVPlayerItem *item) {
-    if (!item || !YTMUSingUnlocked()) return;
+    if (!item || !YTMUSingUnlocked() || YTMUSingServerModeEnabled()) return;
     if (objc_getAssociatedObject(item, &kYTMUSingTapAttachedKey)) return;
     // Only the app's own playback item: our server-stem player and any
     // other AVPlayer in the process keep their audio untouched.

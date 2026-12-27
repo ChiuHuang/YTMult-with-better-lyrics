@@ -35,10 +35,17 @@ switch (Sing stays behind the Debug unlock). Choosing Server and tapping
 
 - requires a downloaded (or key-captured) song and a paired debug device
   token — upload and status calls carry `X-YTMU-Debug-Token`;
-- converts the song to AAC on-device (decode only, cheap), uploads it,
-  and polls `GET /api/sing/jobs/<vid>` until ready;
-- stores the signed stem URLs on-device. They expire after one hour;
-  prepare again to refresh.
+- uploads the downloaded file as-is in 3 parallel parts (a captured
+  stream is first pulled down and transcoded to AAC on-device), then
+  polls `GET /api/sing/jobs/<vid>` until ready;
+- downloads both stems into the on-device cache and only then tells the
+  server it may forget the job. A later visit with both stems cached is
+  instant-ready with no upload and no pairing check;
+- surfaces its state honestly in Settings and on the mic badge:
+  uploading % / queued / processing % / downloading / ready, or
+  need-pairing, need-downloaded-song, server-disabled (404), failed,
+  timeout — never a silent no-op. One prepare runs at a time; extra
+  taps attach to it.
 
 Jobs run one at a time on the server (`database/sing/<vid>/<fingerprint>/`,
 registry in `database/sing_jobs.json`). Uploads are capped at 25 MB and
@@ -55,9 +62,14 @@ later visits; the signed remote URLs are only used for a fresh job.
 
 - **Sing (server)**: when the selected mode is not Normal and a ready stem
   exists, the original player is paused, confirmed by a stable position,
-  and one AVPlayer streams the stem from the same position. Seeks and a
-  play press on the original realign the stem; Normal resumes the
-  original. States are logged to the `sing` debug source.
+  and one AVPlayer plays the stem from the same position. Mode switches
+  swap the item at the stem's current position; seeks on the original
+  realign the stem; the merged play/pause button drives the stem (the
+  original is paused by us); Normal seeks the original to where the stem
+  reached and resumes it. The lyrics clock follows the stem. The local
+  render tap stands down to dry passthrough in Server mode (no delay
+  line, no on-device MDX), and the server stem stands down in This
+  iPhone mode. States are logged to the `sing` debug source.
 - **Music Haptics (server)**: `haptics.json` (0.1 s levels + onset taps)
   is scheduled against the song position in 10-second haptic segments;
   the local chunk pipeline stands down for that track.
