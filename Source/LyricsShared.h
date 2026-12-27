@@ -239,6 +239,7 @@
 @property (nonatomic, strong) MPVolumeView *mergedVolumeView;
 @property (nonatomic, strong) UIButton *mergedQueueButton;
 @property (nonatomic, strong) UIButton *mergedLyricButton;
+@property (nonatomic, strong) UIButton *mergedSingButton;
 @property (nonatomic, copy) NSString *providerJobID;
 @property (nonatomic, copy) NSString *providerProbeVideoID;
 @property (nonatomic, strong) NSTimer *providerPollTimer;

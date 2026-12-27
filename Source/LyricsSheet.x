@@ -7,6 +7,7 @@
 #import "YTMULiquidGlassPreferences.h"
 #import "Utils/YTMUS2TConversion.h"
 #import <MediaPlayer/MediaPlayer.h>
+#import "VocalSeparation.h"
 
 // Provider candidates cache, keyed by video ID, PROCESS-lifetime, not
 // per-VC: the old per-instance property died with the lyrics window, so
@@ -2007,6 +2008,76 @@ static BOOL YTMUIsHostedLyricsVC(YTMULyricsViewController *vc) {
     return vc && [objc_getAssociatedObject(vc, &s_ytmuHostedKey) boolValue];
 }
 
+// Build 542 transition state. The settled dump proves the end state is
+// clean (header hidden, overlay controls alpha 0, snap landed on the
+// thumbnail); every fault in the recordings lives in the fade window,
+// where the whole lyrics view was alpha-faded over the still-live native
+// player. So the transition is a state change, not a crossfade of two
+// pages: the lyrics background is opaque from the first frame, only its
+// content fades, the native video overlay (the pause glyph's home) and
+// the tweak footer row are hidden before that first frame and restored
+// exactly on close, and closing flies the cover back instead of fading
+// out over the player it reveals.
+static char s_ytmuTransitionKey;
+static NSMutableDictionary *YTMUTransitionState(YTMULyricsViewController *vc, BOOL create) {
+    NSMutableDictionary *state = objc_getAssociatedObject(vc, &s_ytmuTransitionKey);
+    if (!state && create) {
+        state = [NSMutableDictionary dictionary];
+        objc_setAssociatedObject(vc, &s_ytmuTransitionKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return state;
+}
+// Content that fades; the backdrop (artwork/blur/darkOverlay/dither) does
+// not, so host chrome can never show through as a second exposure.
+static NSArray<UIView *> *YTMULyricsContentViews(YTMULyricsViewController *vc) {
+    NSMutableArray *views = [NSMutableArray array];
+    if (vc.tableView) [views addObject:vc.tableView];
+    if (vc.landscapeArtPanel) [views addObject:vc.landscapeArtPanel];
+    if (vc.landscapeInfoPanel) [views addObject:vc.landscapeInfoPanel];
+    if (vc.landscapeExitButton) [views addObject:vc.landscapeExitButton];
+    return views;
+}
+static void YTMUSetLyricsContentAlpha(YTMULyricsViewController *vc, CGFloat alpha) {
+    for (UIView *v in YTMULyricsContentViews(vc)) v.alpha = alpha;
+}
+// Hide the native overlay + footer row under the hosted page. Original
+// hidden/alpha are recorded once and restored verbatim, so a view YT had
+// already hidden stays hidden and one it was animating keeps its alpha.
+static void YTMUHideHostChromeForLyrics(YTMULyricsViewController *vc, UIView *host) {
+    if (!vc || !host) return;
+    NSMutableDictionary *state = YTMUTransitionState(vc, YES);
+    if (state[@"hiddenChrome"]) return;
+    NSSet *names = [NSSet setWithObjects:@"YTMVideoOverlayView",
+                    @"YTDoubleTapToSeekView", @"YTMPlayerControlsView", nil];
+    NSMutableArray *hidden = [NSMutableArray array];
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:host];
+    NSInteger visits = 0;
+    while (stack.count && visits++ < 6000) {
+        UIView *u = stack.lastObject; [stack removeLastObject];
+        if (u == vc.view) continue;              // never descend into our page
+        if (u.tag == 8901) continue;             // the cover snapshot
+        if ([names containsObject:NSStringFromClass(u.class)] || u.tag == 7360) {
+            [hidden addObject:@{@"view": u, @"hidden": @(u.hidden), @"alpha": @(u.alpha)}];
+            u.hidden = YES;
+            continue;                            // children go with the parent
+        }
+        [stack addObjectsFromArray:u.subviews];
+    }
+    state[@"hiddenChrome"] = hidden;
+    sendDebugLog([NSString stringWithFormat:@"[MUSIC] lyrics transition: hid %lu host chrome views",
+                  (unsigned long)hidden.count]);
+}
+static void YTMURestoreHostChromeForLyrics(YTMULyricsViewController *vc) {
+    NSMutableDictionary *state = YTMUTransitionState(vc, NO);
+    NSArray *hidden = state[@"hiddenChrome"];
+    for (NSDictionary *entry in hidden) {
+        UIView *u = entry[@"view"];
+        u.hidden = [entry[@"hidden"] boolValue];
+        u.alpha = [entry[@"alpha"] doubleValue];
+    }
+    [state removeObjectForKey:@"hiddenChrome"];
+}
+
 // Private selectors used across the controller
 @interface YTMULyricsViewController (LandscapePrivate)
 - (void)ytmu_assertOnTop;
@@ -2487,6 +2558,26 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
     [self.mergedLyricButton addTarget:self action:@selector(ytmu_mergedLyricsTap:) forControlEvents:UIControlEventTouchUpInside];
     [self.landscapeInfoPanel addSubview:self.mergedLyricButton];
 
+    // Sing, centre of the merged bottom row (the Apple Music spot; the
+    // row was lyric-left / queue-right with a hole in the middle, and
+    // the only Sing control lived in the table header the merged page
+    // hides). Still dark until the Debug unlock, like every Sing
+    // surface; the layout pass re-checks the unlock each time.
+    self.mergedSingButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.mergedSingButton.tintColor = YTMULyricInk(0.9, 0.9, self.view);
+    if (@available(iOS 13.0, *)) {
+        UIImage *sImg = [UIImage systemImageNamed:@"mic"];
+        if (sImg) [self.mergedSingButton setImage:sImg forState:UIControlStateNormal];
+    }
+    if (!self.mergedSingButton.imageView.image) {
+        [self.mergedSingButton setTitle:@"Sing" forState:UIControlStateNormal];
+        [self.mergedSingButton setTitleColor:YTMULyricInk(0.9, 0.9, self.view) forState:UIControlStateNormal];
+    }
+    self.mergedSingButton.accessibilityLabel = @"Sing: Normal";
+    self.mergedSingButton.hidden = YES;
+    [self.mergedSingButton addTarget:self action:@selector(ytmu_mergedSingTap:) forControlEvents:UIControlEventTouchUpInside];
+    [self.landscapeInfoPanel addSubview:self.mergedSingButton];
+
     self.mergedVolumeView = [[MPVolumeView alloc] initWithFrame:CGRectZero];
     self.mergedVolumeView.showsVolumeSlider = YES;
     self.mergedVolumeView.showsRouteButton = NO;
@@ -2710,19 +2801,59 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
 
 - (void)dismissModal {
     if (YTMUIsHostedLyricsVC(self)) {
-        // Same-page hosting: fade out (reference lyrics-out 0.16s) and
-        // detach. Checked FIRST: a child VC inherits its parent's
+        // Same-page hosting: closing is the reverse of opening. Checked
+        // FIRST: a child VC inherits its parent's
         // presentingViewController, which would misroute to the modal
-        // branch below.
+        // branch below. Content fades first, the cover flies from the
+        // thumbnail back to the native cover rect, and only then does
+        // the opaque backdrop go, revealing a player whose overlay was
+        // restored underneath it -- no ghost controls, no snap.
         if (g_hostedLyricsVC == self) g_hostedLyricsVC = nil;
+        UIView *host = self.view.superview;
+        NSMutableDictionary *state = YTMUTransitionState(self, NO);
+        UIImage *coverImage = state[@"coverImage"];
+        CGRect coverFrame = [state[@"coverFrame"] CGRectValue];
+        BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
         __weak typeof(self) weakSelf = self;
-        [UIView animateWithDuration:.16 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+        // Strong capture on purpose: restoring the hidden host chrome
+        // must happen even if every other owner lets go mid-animation.
+        void (^detach)(void) = ^{
+            YTMURestoreHostChromeForLyrics(self);
+            [self.view removeFromSuperview];
+            [self removeFromParentViewController];
+        };
+        if (reduceMotion || !host || !coverImage || CGRectIsEmpty(coverFrame)) {
+            [UIView animateWithDuration:.2 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                             animations:^{ weakSelf.view.alpha = 0; }
+                             completion:^(__unused BOOL f){ detach(); }];
+            return;
+        }
+        CGFloat safeTop = 0;
+        if (@available(iOS 11.0, *)) safeTop = host.safeAreaInsets.top;
+        UIImageView *snap = [[UIImageView alloc] initWithImage:coverImage];
+        snap.contentMode = UIViewContentModeScaleAspectFill;
+        snap.clipsToBounds = YES;
+        snap.userInteractionEnabled = NO;
+        snap.tag = 8901;
+        snap.layer.cornerRadius = 10;
+        snap.layer.cornerCurve = kCACornerCurveContinuous;
+        snap.frame = CGRectMake(16, safeTop + 10, 72, 72);
+        [host addSubview:snap];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [snap removeFromSuperview];
+        });
+        [UIView animateWithDuration:.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                          animations:^{
-            weakSelf.view.alpha = 0;
-        } completion:^(__unused BOOL f){
-            [weakSelf.view removeFromSuperview];
-            [weakSelf removeFromParentViewController];
-        }];
+            YTMUSetLyricsContentAlpha(weakSelf, 0);
+        } completion:nil];
+        [UIView animateWithDuration:.55 delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            snap.frame = coverFrame;
+            snap.layer.cornerRadius = 12;
+        } completion:^(__unused BOOL f) { [snap removeFromSuperview]; }];
+        [UIView animateWithDuration:.35 delay:.2 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{ weakSelf.view.alpha = 0; }
+                         completion:^(__unused BOOL f){ detach(); }];
         return;
     }
     if (self.presentingViewController || self.navigationController.presentingViewController) {
@@ -3588,6 +3719,33 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
     [self ytmu_refreshStreamButtons];
 }
 
+// Merged-page Sing: one tap cycles Normal -> Instrumental -> Vocals.
+// Selecting a stem is the whole action -- the manager's setter starts
+// local preparation, server mode prepares the job, and the playback
+// tick (already running) takes it from there. Back to Normal restores
+// the original player through the same tick.
+- (void)ytmu_mergedSingTap:(UIButton *)sender {
+    YTMUVocalSeparationManager *mgr = [YTMUVocalSeparationManager sharedInstance];
+    YTMUVocalSeparationMode next = mgr.selectedMode == YTMUVocalSeparationModeNormal
+        ? YTMUVocalSeparationModeBackgroundOnly
+        : mgr.selectedMode == YTMUVocalSeparationModeBackgroundOnly
+        ? YTMUVocalSeparationModeVocalOnly
+        : YTMUVocalSeparationModeNormal;
+    mgr.selectedMode = next;
+    if (next != YTMUVocalSeparationModeNormal) {
+        if (YTMUSingServerModeEnabled()) {
+            if (!YTMUSingServerStemURL(g_currentVideoID, next))
+                YTMUSingServerPrepare(nil, nil);
+        } else {
+            [mgr loadModelIfAvailableWithCompletion:nil];
+            if (!YTMUSingStreamIsActive()) YTMUSingStreamSetActive(YES);
+        }
+    }
+    sendDebugLog([NSString stringWithFormat:@"[MUSIC] merged Sing mode=%ld server=%d",
+                  (long)next, YTMUSingServerModeEnabled()]);
+    [self ytmu_refreshStreamButtons];
+}
+
 - (void)ytmu_refreshStreamButtons {
     BOOL taptic = YTMUTapticSpeakerIsActive();
     BOOL sing = YTMUSingStreamIsActive();
@@ -3597,6 +3755,18 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
     self.singStreamButton.tintColor = sing ? on : off;
     self.landscapeTapticButton.tintColor = taptic ? on : off;
     self.landscapeSingButton.tintColor = sing ? on : off;
+    if (self.mergedSingButton) {
+        YTMUVocalSeparationMode mode = [YTMUVocalSeparationManager sharedInstance].selectedMode;
+        BOOL stem = mode != YTMUVocalSeparationModeNormal;
+        self.mergedSingButton.tintColor = stem ? on : off;
+        self.mergedSingButton.accessibilityLabel = mode == YTMUVocalSeparationModeBackgroundOnly
+            ? @"Sing: Instrumental"
+            : mode == YTMUVocalSeparationModeVocalOnly ? @"Sing: Vocals" : @"Sing: Normal";
+        if (@available(iOS 13.0, *)) {
+            UIImage *img = [UIImage systemImageNamed:stem ? @"mic.fill" : @"mic"];
+            if (img) [self.mergedSingButton setImage:img forState:UIControlStateNormal];
+        }
+    }
 }
 
 - (void)ytmu_mergedQueueTap:(UIButton *)sender {
@@ -4471,8 +4641,14 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
         // is on: the fullscreen modal fallback AND the embedded panel
         // instance while it is actually on screen. Gating on the modal
         // style alone made it fire only when YT's panel path failed.
+        // Hosted counts from the first frame, before any fade: gating on
+        // view.alpha > .05 meant the opening layout pass ran the
+        // non-merged branch, leaving the table header (status label
+        // "Waiting...") and full-bounds table on screen until alpha
+        // crossed the threshold and the layout jumped.
         BOOL mergedPortrait = YTMULGFeatureEnabled(@"lyricsV2Enabled")
             && ((self.isModal && self.modalPresentationStyle == UIModalPresentationFullScreen)
+                || YTMUIsHostedLyricsVC(self)
                 || (!self.isModal && self.view.window && !self.view.hidden && self.view.alpha > .05));
         CGFloat mergedTop = 0, mergedBottom = 0;
         if (mergedPortrait) {
@@ -4601,6 +4777,8 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
             self.mergedQueueButton.hidden = NO;
             self.mergedLyricButton.frame = CGRectMake(margin, botY, bottomRowH, bottomRowH);
             self.mergedQueueButton.frame = CGRectMake(W - margin - bottomRowH, botY, bottomRowH, bottomRowH);
+            self.mergedSingButton.hidden = !YTMUSingUnlocked();
+            self.mergedSingButton.frame = CGRectMake((W - bottomRowH) / 2.0, botY, bottomRowH, bottomRowH);
             for (UIView *sv in self.mergedVolumeView.subviews) {
                 if ([sv isKindOfClass:[UISlider class]]) {
                     UISlider *sl = (UISlider *)sv;
@@ -4614,6 +4792,42 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
             mergedBottom = H - (timesY - 8);
             CGFloat tableH = MAX(0., H - mergedTop - mergedBottom);
             self.tableView.frame = CGRectMake(0, mergedTop, W, tableH);
+            // Empty/loading state: the header carrying the status label
+            // is hidden on this page, so a no-lyrics song used to settle
+            // as a blank blurred cover with no explanation. Surface the
+            // status in the lyrics area instead; "Waiting..." (a fetch
+            // slot detail) reads as plain loading here, and known
+            // title/artist above are never replaced by it.
+            {
+                static char s_emptyKey;
+                UILabel *empty = objc_getAssociatedObject(self, &s_emptyKey);
+                if (!empty) {
+                    empty = [[UILabel alloc] initWithFrame:CGRectZero];
+                    empty.textAlignment = NSTextAlignmentCenter;
+                    empty.numberOfLines = 0;
+                    empty.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
+                    empty.userInteractionEnabled = NO;
+                    objc_setAssociatedObject(self, &s_emptyKey, empty, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    [self.view addSubview:empty];
+                }
+                NSString *status = hdrStatus && [hdrStatus isKindOfClass:UILabel.class]
+                    ? ((UILabel *)hdrStatus).text : nil;
+                NSString *shown = nil;
+                if (self.lyrics.count == 0) {
+                    if ([status isEqualToString:@"Waiting..."] || [status isEqualToString:@"Loading..."] ||
+                        [status isEqualToString:@"Force Reloading..."])
+                        shown = @"Loading...";
+                    else if (status.length)
+                        shown = [status stringByReplacingOccurrencesOfString:@"[WARN] " withString:@""];
+                    else if (self.isLoading)
+                        shown = @"Loading...";
+                }
+                empty.hidden = shown.length == 0;
+                empty.text = shown;
+                empty.textColor = YTMULyricInk(0.75, 0.75, self.view);
+                empty.frame = CGRectMake(margin, mergedTop, trackW, tableH);
+                if (!empty.hidden) [self.view bringSubviewToFront:empty];
+            }
             // The art panel spans the whole view and accepts touches: it
             // must sit BEHIND the table or every lyric row is unclickable
             // (Build 511 screenshot). The transport lives below the
@@ -4628,6 +4842,7 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
             if (self.mergedVolumeView) self.mergedVolumeView.hidden = YES;
             if (self.mergedQueueButton) self.mergedQueueButton.hidden = YES;
             if (self.mergedLyricButton) self.mergedLyricButton.hidden = YES;
+            if (self.mergedSingButton) self.mergedSingButton.hidden = YES;
             // Restore the header stream toggles the merged pass hid.
             if (self.tapticStreamButton) self.tapticStreamButton.hidden = NO;
             if (self.singStreamButton) self.singStreamButton.hidden = NO;
@@ -7387,7 +7602,14 @@ static void __attribute__((unused)) YTMUAttemptFallbackPresent(NSString *resolve
             coverImage = best.image;
             coverFrame = [best convertRect:best.bounds toView:nil];
         }
-        lyricsVC.view.alpha = 0;  // forces the load; the snapshot covers the swap
+        // Opaque backdrop from the first presented frame; only the
+        // content fades. Whole-view alpha here showed the player
+        // through the page for the length of the fade.
+        lyricsVC.view.alpha = 1;
+        lyricsVC.view.backgroundColor = YTMUBgBaseColor(lyricsVC.view);
+        lyricsVC.view.opaque = YES;
+        YTMUSetLyricsContentAlpha(lyricsVC, 0);
+        [lyricsVC.view layoutIfNeeded];
     }
     [top presentViewController:lyricsVC animated:!mergedAnimate completion:^{
         if (!tapVideoID) {
@@ -7430,7 +7652,6 @@ static void __attribute__((unused)) YTMUAttemptFallbackPresent(NSString *resolve
             CGFloat snapSafeTop = 0;
             if (@available(iOS 11.0, *)) snapSafeTop = lyricsVC.view.safeAreaInsets.top;
             CGRect thumbRect = CGRectMake(16, snapSafeTop + 10, 72, 72);
-            if (lyricsVC.tableView) lyricsVC.tableView.alpha = 0;
             // Timings from the reference implementation (Vitrine
             // PlayerLyrics.x): lyrics fade in over 0.3s after a 0.12s
             // delay, cover flight is a plain ease (no spring pop).
@@ -7439,22 +7660,18 @@ static void __attribute__((unused)) YTMUAttemptFallbackPresent(NSString *resolve
                 snap.frame = thumbRect;
                 snap.layer.cornerRadius = 10;
             } completion:^(__unused BOOL finished) { [snap removeFromSuperview]; }];
-            [UIView animateWithDuration:.35 delay:.2 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
+            if (lyricsVC.currentIndex >= 0) [lyricsVC ytmu_scrollToRow:lyricsVC.currentIndex instant:YES];
+            [UIView animateWithDuration:.35 delay:.12 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
                              animations:^{
-                lyricsVC.view.alpha = 1;
+                YTMUSetLyricsContentAlpha(lyricsVC, 1);
             } completion:nil];
-            if (lyricsVC.tableView) {
-                [UIView animateWithDuration:.35 delay:.32 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
-                                 animations:^{
-                    lyricsVC.tableView.alpha = 1;
-                } completion:nil];
-            }
         } else {
             lyricsVC.view.transform = CGAffineTransformMakeScale(.94, .94);
             [UIView animateWithDuration:.45 delay:0 usingSpringWithDamping:.86 initialSpringVelocity:.25
                                 options:UIViewAnimationOptionAllowUserInteraction
                              animations:^{
                 lyricsVC.view.alpha = 1;
+                YTMUSetLyricsContentAlpha(lyricsVC, 1);
                 lyricsVC.view.transform = CGAffineTransformIdentity;
             } completion:nil];
         }
@@ -7490,14 +7707,25 @@ static void YTMUHostLyricsInPlayer(UIViewController *fromVC) {
     [watchVC addChildViewController:lyricsVC];
     lyricsVC.view.frame = host.bounds;
     lyricsVC.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    lyricsVC.view.alpha = 0;
+    // Opaque from the first frame; only the content fades in. Fading the
+    // whole view over the live player is what doubled every control.
+    lyricsVC.view.alpha = 1;
+    lyricsVC.view.backgroundColor = YTMUBgBaseColor(lyricsVC.view);
+    lyricsVC.view.opaque = YES;
+    YTMUSetLyricsContentAlpha(lyricsVC, 0);
+    // The native overlay (pause glyph) and footer row go before the
+    // first frame, not after the fade that used to reveal them.
+    YTMUHideHostChromeForLyrics(lyricsVC, host);
     [host addSubview:lyricsVC.view];
     [host bringSubviewToFront:lyricsVC.view];
     [lyricsVC didMoveToParentViewController:watchVC];
+    // Merged layout (header hidden, thumbnail/title placed) must be
+    // settled before anything is visible, not discovered mid-fade.
+    [lyricsVC.view layoutIfNeeded];
     if (vid.length) [lyricsVC fetchLyricsForVideo:vid];
     sendDebugLog(@"[MUSIC] same-page lyrics hosted in watch view");
     if (UIAccessibilityIsReduceMotionEnabled()) {
-        lyricsVC.view.alpha = 1;
+        YTMUSetLyricsContentAlpha(lyricsVC, 1);
         return;
     }
     // Cover flight: native cover rect -> merged thumbnail rect.
@@ -7522,8 +7750,12 @@ static void YTMUHostLyricsInPlayer(UIViewController *fromVC) {
     CGFloat safeTop = 0;
     if (@available(iOS 11.0, *)) safeTop = host.safeAreaInsets.top;
     CGRect thumbRect = CGRectMake(16, safeTop + 10, 72, 72);
-    if (lyricsVC.tableView) lyricsVC.tableView.alpha = 0;
     if (coverImage && !CGRectIsEmpty(coverFrame)) {
+        // Closing flies this exact rect back; record it now while the
+        // native cover geometry is known.
+        NSMutableDictionary *state = YTMUTransitionState(lyricsVC, YES);
+        state[@"coverImage"] = coverImage;
+        state[@"coverFrame"] = [NSValue valueWithCGRect:coverFrame];
         UIImageView *snap = [[UIImageView alloc] initWithImage:coverImage];
         snap.contentMode = UIViewContentModeScaleAspectFill;
         snap.clipsToBounds = YES;
@@ -7542,16 +7774,15 @@ static void YTMUHostLyricsInPlayer(UIViewController *fromVC) {
             snap.layer.cornerRadius = 10;
         } completion:^(__unused BOOL f) { [snap removeFromSuperview]; }];
     }
-    [UIView animateWithDuration:.35 delay:.2 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
+    // Content (chrome + table together, so title/controls/lyrics arrive
+    // as one page) fades over the already-opaque backdrop. The table's
+    // scroll position was settled by the layout pass above, before it
+    // became visible, so it cannot jump after the fade.
+    if (lyricsVC.currentIndex >= 0) [lyricsVC ytmu_scrollToRow:lyricsVC.currentIndex instant:YES];
+    [UIView animateWithDuration:.35 delay:.12 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
-        lyricsVC.view.alpha = 1;
+        YTMUSetLyricsContentAlpha(lyricsVC, 1);
     } completion:nil];
-    if (lyricsVC.tableView) {
-        [UIView animateWithDuration:.35 delay:.32 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
-                         animations:^{
-            lyricsVC.tableView.alpha = 1;
-        } completion:nil];
-    }
 }
 
 void openLyricsFromViewController(UIViewController *parentVC) {

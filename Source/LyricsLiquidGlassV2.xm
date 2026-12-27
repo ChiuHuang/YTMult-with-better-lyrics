@@ -3,14 +3,35 @@
 #import <objc/runtime.h>
 #import "YTMULiquidGlassPreferences.h"
 #import "YTMUVisualStyle.h"
-@interface YTMULyricsViewController:UIViewController@property(nonatomic,strong)UITableView*tableView;@property(nonatomic,strong)UIImageView*artworkImageView;@property(nonatomic,strong)UIVisualEffectView*blurView;@property(nonatomic,strong)UIView*darkOverlay;@end
-// What this key controls now, and only this: the ambient artwork backdrop
-// (how much of the blurred cover reads through the wash) plus the table
-// chrome. The per-row "glass card" that used to live here is GONE and must
-// not come back -- one rounded frosted box per lyric line read as a stack of
-// notification cards, and it fought the whole point of the panel, which is
-// text floating on a song-tinted backdrop. See the ownership note below for
-// the values Source/LyricsSheet.x owns and this file must not touch.
+@interface YTMULyricsViewController:UIViewController
+@property(nonatomic,strong)UITableView*tableView;
+@property(nonatomic,strong)UIImageView*artworkImageView;
+@property(nonatomic,strong)UIVisualEffectView*blurView;
+@property(nonatomic,strong)UIView*darkOverlay;
+@property(nonatomic,strong)UIView*landscapeArtPanel;
+@property(nonatomic,strong)UIImageView*landscapeArtImageView;
+@property(nonatomic,strong)UIView*landscapeInfoPanel;
+@property(nonatomic,strong)UIView*landscapeProgressTrack;
+@property(nonatomic,strong)UIView*landscapeProgressFill;
+@property(nonatomic,strong)UIView*landscapeProgressKnob;
+@property(nonatomic,strong)UIButton*landscapeExitButton;
+@property(nonatomic,strong)UIButton*landscapePrevButton;
+@property(nonatomic,strong)UIButton*landscapePlayButton;
+@property(nonatomic,strong)UIButton*landscapeNextButton;
+@property(nonatomic,strong)UIView*mergedVolumeView;
+@property(nonatomic,strong)UIButton*mergedQueueButton;
+@property(nonatomic,strong)UIButton*mergedLyricButton;
+@property(nonatomic,strong)UIButton*mergedSingButton;
+@end
+// What this key controls: the ambient artwork backdrop (how much of the
+// blurred cover reads through the wash), the table chrome, and -- since
+// the build 542 port -- the merged page's control chrome as glass
+// containers. The per-row "glass card" that used to live here is GONE
+// and must not come back -- one rounded frosted box per lyric line read
+// as a stack of notification cards, and it fought the whole point of
+// the panel, which is text floating on a song-tinted backdrop. See the
+// ownership note below for the values Source/LyricsSheet.x owns and
+// this file must not touch.
 static BOOL YTMULyricsV2(void){return YTMULGFeatureEnabled(@"lyricsV2Enabled");}
 
 // OWNERSHIP SPLIT (do not "fix" this by re-adding anything below).
@@ -25,7 +46,43 @@ static BOOL YTMULyricsV2(void){return YTMULGFeatureEnabled(@"lyricsV2Enabled");}
 // colour, so the tint was computed against a backdrop the user never sees.
 //
 // So the backdrop strength and the table chrome stay here, and the four values
-// LyricsSheet owns are left to LyricsSheet.
+// LyricsSheet owns are left to LyricsSheet. The glass containers below
+// only ADD backdrop views behind chrome LyricsSheet already framed; they
+// never move, resize or recolour the controls themselves, and the
+// transport glyphs stay bare (no filled circle on play, per the Vitrine
+// size pass) -- the glass is the bar they float in, not a button fill.
+
+// One glass backdrop per container, associated with the VC and framed
+// from the controls it sits behind on every layout pass, so a song
+// change re-tints it and a rotation re-frames it with no extra state.
+static UIView *YTMUGlassBackdrop(YTMULyricsViewController *vc, const void *key,
+                                 UIView *parent, UIView *below, CGRect frame) {
+    if (!parent || CGRectIsEmpty(frame)) return nil;
+    UIView *glass = objc_getAssociatedObject(vc, key);
+    if (!glass) {
+        glass = [[UIView alloc] initWithFrame:frame];
+        glass.userInteractionEnabled = NO;
+        glass.layer.cornerCurve = kCACornerCurveContinuous;
+        glass.layer.borderWidth = 0.75;
+        glass.layer.shadowColor = UIColor.blackColor.CGColor;
+        glass.layer.shadowOpacity = 0.22;
+        glass.layer.shadowRadius = 12;
+        glass.layer.shadowOffset = CGSizeMake(0, 4);
+        objc_setAssociatedObject(vc, key, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    glass.frame = frame;
+    glass.layer.cornerRadius = MIN(CGRectGetWidth(frame), CGRectGetHeight(frame)) * 0.5;
+    glass.backgroundColor = YTMUSongGlassFill(0.28);
+    glass.layer.borderColor = YTMUSongGlassBorder(0.38).CGColor;
+    if (glass.superview != parent) {
+        if (below && below.superview == parent) [parent insertSubview:glass belowSubview:below];
+        else [parent insertSubview:glass atIndex:0];
+    }
+    return glass;
+}
+static char kTransportGlassKey, kVolumeGlassKey, kCloseGlassKey,
+            kLyricGlassKey, kQueueGlassKey, kSingGlassKey;
+
 %hook YTMULyricsViewController
 - (void)viewDidLayoutSubviews{%orig;if(!YTMULyricsV2())return;if(self.artworkImageView){self.artworkImageView.frame=self.view.bounds;self.artworkImageView.contentMode=UIViewContentModeScaleAspectFill;}self.blurView.frame=self.view.bounds;self.blurView.alpha=.82;self.darkOverlay.frame=self.view.bounds;YTMULGApplyDither(self.view,self.darkOverlay,.48);self.tableView.backgroundColor=UIColor.clearColor;self.tableView.separatorStyle=UITableViewCellSeparatorStyleNone;self.tableView.showsVerticalScrollIndicator=NO;
     // Slow drift on the lyrics backdrop too (same 24s ease-in-out loop as
@@ -36,6 +93,80 @@ static BOOL YTMULyricsV2(void){return YTMULGFeatureEnabled(@"lyricsV2Enabled");}
         drift.autoreverses=YES; drift.repeatCount=HUGE_VALF;
         drift.timingFunction=[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         [self.artworkImageView.layer addAnimation:drift forKey:@"ytmuLyricsDrift"];
+    }
+    // Merged-page glass containers. Only when the merged chrome is
+    // actually framed (portrait merged or landscape info panel); a
+    // zero/hidden control means this layout is not that page.
+    UIView *info = self.landscapeInfoPanel;
+    if (info && !info.hidden && self.landscapePlayButton &&
+        !CGRectIsEmpty(self.landscapePlayButton.frame)) {
+        // Transport: one capsule behind the bare glyph trio.
+        CGRect trio = CGRectUnion(self.landscapePrevButton.frame,
+                                  self.landscapeNextButton.frame);
+        trio = CGRectUnion(trio, self.landscapePlayButton.frame);
+        YTMUGlassBackdrop(self, &kTransportGlassKey, info,
+                          self.landscapePrevButton,
+                          CGRectInset(trio, -18, -8));
+        // Volume: glass pill behind the system slider, which otherwise
+        // floats as a bare track with an oversized thumb.
+        if (self.mergedVolumeView && !self.mergedVolumeView.hidden &&
+            !CGRectIsEmpty(self.mergedVolumeView.frame)) {
+            YTMUGlassBackdrop(self, &kVolumeGlassKey, info,
+                              self.mergedVolumeView,
+                              CGRectInset(self.mergedVolumeView.frame, -10, -4));
+        }
+        // Close + bottom row: glass circles behind the bare glyphs.
+        if (self.landscapeExitButton && !self.landscapeExitButton.hidden &&
+            !CGRectIsEmpty(self.landscapeExitButton.frame)) {
+            YTMUGlassBackdrop(self, &kCloseGlassKey,
+                              self.landscapeExitButton.superview ?: self.view,
+                              self.landscapeExitButton,
+                              CGRectInset(self.landscapeExitButton.frame, -4, -4));
+        }
+        if (self.mergedLyricButton && !self.mergedLyricButton.hidden &&
+            !CGRectIsEmpty(self.mergedLyricButton.frame)) {
+            YTMUGlassBackdrop(self, &kLyricGlassKey, info,
+                              self.mergedLyricButton,
+                              CGRectInset(self.mergedLyricButton.frame, -2, -2));
+        }
+        if (self.mergedSingButton && !self.mergedSingButton.hidden &&
+            !CGRectIsEmpty(self.mergedSingButton.frame)) {
+            YTMUGlassBackdrop(self, &kSingGlassKey, info,
+                              self.mergedSingButton,
+                              CGRectInset(self.mergedSingButton.frame, -2, -2));
+        }
+        if (self.mergedQueueButton && !self.mergedQueueButton.hidden &&
+            !CGRectIsEmpty(self.mergedQueueButton.frame)) {
+            YTMUGlassBackdrop(self, &kQueueGlassKey, info,
+                              self.mergedQueueButton,
+                              CGRectInset(self.mergedQueueButton.frame, -2, -2));
+        }
+        // Progress: song-tinted glass track/fill instead of flat ink,
+        // knob ringed in the same border. Frames stay LyricsSheet's.
+        if (self.landscapeProgressTrack) {
+            self.landscapeProgressTrack.backgroundColor = YTMUSongGlassFill(0.35);
+            self.landscapeProgressTrack.layer.cornerRadius = 1.5;
+            self.landscapeProgressTrack.layer.cornerCurve = kCACornerCurveContinuous;
+        }
+        if (self.landscapeProgressFill) {
+            self.landscapeProgressFill.backgroundColor = YTMUSongAccent(0.95);
+            self.landscapeProgressFill.layer.cornerRadius = 1.5;
+            self.landscapeProgressFill.layer.cornerCurve = kCACornerCurveContinuous;
+        }
+        if (self.landscapeProgressKnob) {
+            self.landscapeProgressKnob.backgroundColor = YTMUSongAccent(1.0);
+            self.landscapeProgressKnob.layer.cornerRadius =
+                CGRectGetHeight(self.landscapeProgressKnob.bounds) * 0.5;
+            self.landscapeProgressKnob.layer.borderWidth = 0.75;
+            self.landscapeProgressKnob.layer.borderColor = YTMUSongGlassBorder(0.6).CGColor;
+        }
+        // Thumbnail: glass edge + lift so it reads as a card on the
+        // backdrop, matching the snapshot that lands on it.
+        if (self.landscapeArtImageView && !CGRectIsEmpty(self.landscapeArtImageView.frame)) {
+            self.landscapeArtImageView.layer.borderWidth = 0.75;
+            self.landscapeArtImageView.layer.borderColor = YTMUSongGlassBorder(0.45).CGColor;
+            self.landscapeArtImageView.layer.cornerCurve = kCACornerCurveContinuous;
+        }
     }
 }
 %end
