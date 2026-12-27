@@ -2454,6 +2454,7 @@ static CGFloat YTMUFitFontSizeForLines(NSArray *lyrics, CGFloat rowWidth) {
     // truncating the text, and a wrap is the lesser evil.
     return YTMULyricFontSizeMin;
 }
+static CGFloat YTMUAppendRevealedWords(UIBezierPath *path, NSArray *rects, NSInteger upTo, BOOL rtl, CGFloat width);
 static void YTMUApplyCueWipeToCell(YTMULyricsCell *cell, double nowMs, NSInteger cueWord, double cueFrac, UIView *refView) {
     if (!cell.cueLyric) return;
     CGFloat width = CGRectGetWidth(cell.bgWipeLabel.bounds);
@@ -5560,6 +5561,7 @@ BOOL YTMUIsInterfaceLandscape(void) {
     }
     CGSize s = [UIScreen mainScreen].bounds.size;
     return s.width > s.height;
+}
 
 // "This instance was closed and must stay closed." Latched by the
 // rotate-to-portrait close and by the auto-open switch going off while the
