@@ -26,6 +26,7 @@ static char kSpectrumLinkKey;
 static char kVolumeKey;
 static char kFieldArtKey;
 static char kFooterKey;
+static char kMorphingKey;
 static const void *kGlass = &kGlassKey;
 static const void *kAnimated = &kAnimatedKey;
 static const void *kField = &kFieldKey;
@@ -89,6 +90,34 @@ static void ApplyCircle(UIView*h,CGFloat border){
 static void ApplyDrop(UIView*v,CGFloat opacity,CGFloat radius,CGFloat dy){
     if(v.layer.shadowOpacity==opacity&&v.layer.shadowRadius==radius&&v.layer.shadowOffset.height==dy)return;
     v.layer.shadowColor=UIColor.blackColor.CGColor;v.layer.shadowOpacity=opacity;v.layer.shadowRadius=radius;v.layer.shadowOffset=CGSizeMake(0,dy);
+}
+static void YTMUSetHidden(UIView*v,BOOL h){if(v&&v.hidden!=h)v.hidden=h;}
+static void YTMUSetAlpha(UIView*v,CGFloat a){if(v&&fabs(v.alpha-a)>.001)v.alpha=a;}
+static void YTMUSetFrame(UIView*v,CGRect f){if(v&&!CGRectEqualToRect(v.frame,f))v.frame=f;}
+// Merged lyrics present anywhere on the anchor's ancestor chain (the
+// merged view is a direct subview of the watch host, an ancestor of
+// every native player component; the window fallback host is the last
+// ancestor). While it is present -- opening, open, or closing -- the
+// morph owns the real native components: it either moves them in place
+// or has recorded + hidden them for a clean swap-frame handoff. Our
+// layout hooks must therefore freeze every frame/transform/alpha/
+// hidden/z-order write that would fight that animation or resurrect
+// hidden chrome over the merged page (the footer ghost: viewDidLayout
+// set footer.hidden=!musicMode and brought it to front of the host,
+// above the merged view, every pass). Cheap by construction: direct
+// subviews of each ancestor only, no subtree walk, class cached.
+static BOOL YTMUMergedLyricsPresent(UIView *anchor){
+    if(!anchor)return NO;
+    static Class mergedCls;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{mergedCls=NSClassFromString(@"YTMUMergedLyricsView");});
+    if(!mergedCls)return NO;
+    for(UIView *u=anchor;u;u=u.superview){
+        if([u isKindOfClass:mergedCls])return YES;
+        for(UIView *s in u.subviews)
+            if([s isKindOfClass:mergedCls])return YES;
+    }
+    return NO;
 }
 static BOOL IsButton(UIView*v){return [v isKindOfClass:UIButton.class]||[NSStringFromClass(v.class) containsString:@"Button"];}
 static NSString *YTMUTransportLabel(UIView*v){
@@ -173,20 +202,46 @@ static void YTMUBareTransport(UIView *v, YTMUTransportRole role){
             UIButton *b=(UIButton *)v;
             UIImage *injected=objc_getAssociatedObject(v,&kGlyphKey);
             if(injected&&b.currentImage==injected){
-                UIImage *stock=objc_getAssociatedObject(v,&kStockGlyphKey);
-                [b setImage:stock forState:UIControlStateNormal];
-                [b setImage:stock forState:UIControlStateHighlighted];
-                [b setImage:stock forState:UIControlStateSelected];
-                objc_setAssociatedObject(v,&kGlyphKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                objc_setAssociatedObject(v,&kGlyphSymKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                objc_setAssociatedObject(v,&kStockGlyphKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                // Deferred + coalesced like the glyph injection below:
+                // setImage: inside layout re-dirties the button.
+                static char kGlyphRestoreKey;
+                if(!objc_getAssociatedObject(v,&kGlyphRestoreKey)){
+                    objc_setAssociatedObject(v,&kGlyphRestoreKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    UIImage *stock=objc_getAssociatedObject(v,&kStockGlyphKey);
+                    __weak UIButton *wb=b;
+                    dispatch_async(dispatch_get_main_queue(),^{
+                        UIButton *b=wb; if(!b)return;
+                        objc_setAssociatedObject(b,&kGlyphRestoreKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        // Role may have flipped back while queued; only
+                        // restore if the injected glyph is still ours
+                        // to undo and the row still calls this aux.
+                        if(YTMUStoredRole(b)!=YTMUTransportRoleAux&&
+                           YTMUStoredRole(b)!=YTMUTransportRoleUnknown)return;
+                        if(b.currentImage!=objc_getAssociatedObject(b,&kGlyphKey))return;
+                        [b setImage:stock forState:UIControlStateNormal];
+                        [b setImage:stock forState:UIControlStateHighlighted];
+                        [b setImage:stock forState:UIControlStateSelected];
+                        objc_setAssociatedObject(b,&kGlyphKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        objc_setAssociatedObject(b,&kGlyphSymKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        objc_setAssociatedObject(b,&kStockGlyphKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    });
+                }
             }
         }
         return;
     }
+    // Pure white ink, no song-accent tint on the primary trio (the
+    // player page's white is the reference the merged page matches).
     if(v.tintColor!=UIColor.whiteColor)v.tintColor=UIColor.whiteColor;
-    if([v respondsToSelector:@selector(setInkColor:)])
-        ((void (*)(id,SEL,id))objc_msgSend)(v,@selector(setInkColor:),UIColor.whiteColor);
+    if([v respondsToSelector:@selector(setInkColor:)]){
+        // Read back before writing: an unconditional setInkColor: in
+        // every layout pass is a layout-loop mutation, but skipping on
+        // a cached flag would miss MDC repainting its scheme ink.
+        id ink=[v respondsToSelector:@selector(inkColor)]
+            ? ((id (*)(id,SEL))objc_msgSend)(v,@selector(inkColor)) : nil;
+        if(![ink isEqual:UIColor.whiteColor])
+            ((void (*)(id,SEL,id))objc_msgSend)(v,@selector(setInkColor:),UIColor.whiteColor);
+    }
     // The filled circle is not always backgroundColor: MDC paints it via a
     // shape sublayer / background subview. Clear every non-glyph fill.
     for(CALayer *layer in v.layer.sublayers){
@@ -239,8 +294,12 @@ static void YTMUBareTransport(UIView *v, YTMUTransportRole role){
                     UIImage *img=symCache[cacheKey];
                     if(!img){
                         UIImageSymbolConfiguration *cfg=[UIImageSymbolConfiguration configurationWithFont:[UIFont systemFontOfSize:(play?44.:32.) weight:UIFontWeightRegular]];
+                        // No backward/forward.fill fallback: those are
+                        // the double-triangle SEEK glyphs, and a wrong
+                        // symbol is worse than keeping the stock one.
+                        // backward.end/forward.end/play/pause.fill are
+                        // iOS 13+, always present where this runs.
                         img=[[UIImage systemImageNamed:sym withConfiguration:cfg]
-                            ?: [UIImage systemImageNamed:(role==YTMUTransportRolePrev?@"backward.fill":@"forward.fill") withConfiguration:cfg]
                             imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
                         if(img)symCache[cacheKey]=img;
                     }
@@ -262,6 +321,11 @@ static void YTMUBareTransport(UIView *v, YTMUTransportRole role){
         }
         if(b.contentHorizontalAlignment!=UIControlContentHorizontalAlignmentCenter)b.contentHorizontalAlignment=UIControlContentHorizontalAlignmentCenter;
         if(b.contentVerticalAlignment!=UIControlContentVerticalAlignmentCenter)b.contentVerticalAlignment=UIControlContentVerticalAlignmentCenter;
+        if(b.currentTitle.length&&![b.currentTitleColor isEqual:UIColor.whiteColor]){
+            [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+            [b setTitleColor:UIColor.whiteColor forState:UIControlStateHighlighted];
+            [b setTitleColor:UIColor.whiteColor forState:UIControlStateSelected];
+        }
     }
     }@finally{sYTMUBareTransportActive=NO;}
 }
@@ -299,8 +363,11 @@ static void Enter(UIView*v){
     }@catch(NSException*e){host=v;}
     // Whole-page morph (up-level): the sheet itself springs from a
     // mini-bar-shaped rest pose (scale anchored bottom) while the
-    // cover snapshot grows, so cover + title + controls rise together
-    // instead of the cover popping over a flat fade.
+    // REAL cover grows out of the mini tile, so cover + title +
+    // controls + the artwork-field background rise together instead
+    // of the cover popping over a flat fade. No clone/snapshot view
+    // is animated while the original sits still (Chiu, 2026-12-27:
+    // the components themselves must move, background included).
     // anchorPoint without position compensation shifts the layer by half
     // its height (Build 510: everything offset after the morph). Move
     // position with the anchor so the frame stays put; restore both.
@@ -316,21 +383,26 @@ static void Enter(UIView*v){
         host.layer.anchorPoint=oldAnchor;
         host.layer.position=oldPos;
     }];
-    // Continuous mini-to-full morph (Vitrine): snapshot the mini bar's
-    // cover (40pt tile, bottom-left of the bar) and grow it into the full
-    // player's cover rect while the sheet springs in. The mini bar itself
-    // is dismissed by YT during the presentation, so only its frame from
-    // the previous layout survives -- the snapshot is taken from the image
-    // view still in the hierarchy if YT has not removed it yet, else the
-    // cached artwork image at the morph's start frame.
+    // Continuous mini-to-full morph: the REAL carousel artwork view
+    // itself starts transformed onto the mini bar's tile rect and
+    // springs back to identity in place -- no snapshot clone flying
+    // while the original sits alpha-0 underneath. The mini bar is
+    // dismissed by YT during the presentation, so only its tile's
+    // frame (read from the still-in-hierarchy mini artwork, if YT
+    // has not removed it yet) seeds the start pose; the view being
+    // animated is the player's own cover throughout. Transform-only:
+    // the artwork stays in its carousel cell (reparenting would fight
+    // cell reuse / carousel scroll), and the carousel layout hook
+    // freezes its distance scale/alpha while a merged page is up, so
+    // nothing overwrites this transform mid-flight except that hook's
+    // own rest pose once the morph lands.
     NSMutableArray *stack=[NSMutableArray arrayWithObject:host];
     UIView *artwork=nil;
     while(stack.count){UIView *u=stack.lastObject;[stack removeLastObject];if(u.tag!=7317&&u.tag!=7331&&u.tag!=7333&&[u isKindOfClass:UIImageView.class]&&((UIImageView*)u).image&&CGRectGetWidth(u.bounds)>=240){artwork=u;break;}[stack addObjectsFromArray:u.subviews];}
     if(artwork){
-        UIImage *coverImg=YTMULGCurrentArtwork()?:((UIImageView*)artwork).image;
-        CGRect startRect=[artwork convertRect:artwork.bounds toView:nil];
+        CGRect artWindow=[artwork convertRect:artwork.bounds toView:nil];
         CGRect miniRect=CGRectZero;
-        if(coverImg){
+        {
             Class miniCls=NSClassFromString(@"YTMMiniPlayerView");
             UIView *mini=nil;
             NSMutableArray *wstack=[NSMutableArray array];
@@ -352,40 +424,44 @@ static void Enter(UIView*v){
                 }
             }
         }
-        if(coverImg&&!CGRectIsEmpty(miniRect)&&!CGRectIsEmpty(startRect)){
-            UIImageView *snap=[[UIImageView alloc]initWithImage:coverImg];
-            snap.contentMode=UIViewContentModeScaleAspectFill; snap.clipsToBounds=YES;
-            snap.userInteractionEnabled=NO; snap.tag=7317;
-            snap.layer.cornerRadius=7; snap.layer.cornerCurve=kCACornerCurveContinuous;
-            snap.frame=[host convertRect:miniRect fromView:nil];
-            [host addSubview:snap];
-            artwork.alpha=0;
-            // Failsafe removal: a torn-down morph (quick dismiss) can
-            // miss the animation completion, leaving the snapshot
-            // parked at the mini rect -- the top-left ghost circle.
-            __weak UIImageView *weakSnap=snap;
-            __weak UIView *weakArt=artwork;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(1.2*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-                if(weakSnap)[weakSnap removeFromSuperview];
-                if(weakArt)weakArt.alpha=1;
-            });
-            // No crossfade on the snapshot: fading it out over the still-
-            // laying-out real cover showed BOTH covers for a few frames
-            // (the previous song's frame ghosting through, Build 503
-            // screenshot 2). The snapshot lands exactly on the cover rect
-            // and is removed in the same beat the real artwork reappears.
+        if(!CGRectIsEmpty(miniRect)&&!CGRectIsEmpty(artWindow)&&
+           CGRectGetWidth(artwork.bounds)>0){
+            // Window-space delta/scale -> artwork transform. The
+            // ancestor scale (host spring .95 x carousel rest scale)
+            // is artWindow.width / bounds.width; the transform's
+            // translation lives in superview space, so divide the
+            // window delta by it, and the relative scale is simply
+            // miniWidth / artWindow.width. Aspect is preserved by
+            // the artwork's own AspectFit content mode.
+            CGFloat ancestorScale=CGRectGetWidth(artWindow)/CGRectGetWidth(artwork.bounds);
+            if(ancestorScale<=0)ancestorScale=1;
+            CGFloat s=CGRectGetWidth(miniRect)/CGRectGetWidth(artWindow);
+            CGFloat dx=(CGRectGetMidX(miniRect)-CGRectGetMidX(artWindow))/ancestorScale;
+            CGFloat dy=(CGRectGetMidY(miniRect)-CGRectGetMidY(artWindow))/ancestorScale;
+            objc_setAssociatedObject(artwork,&kMorphingKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            artwork.transform=CGAffineTransformConcat(
+                CGAffineTransformMakeScale(s,s),
+                CGAffineTransformMakeTranslation(dx,dy));
+            // Corner radius rides the same flight: mini tile 7 -> the
+            // carousel card's 12, on the real layer.
+            CGFloat restRadius=artwork.layer.cornerRadius>0?artwork.layer.cornerRadius:12;
+            artwork.layer.cornerRadius=7;
             [UIView animateWithDuration:.5 delay:.05 usingSpringWithDamping:.94 initialSpringVelocity:.12
                                 options:UIViewAnimationOptionBeginFromCurrentState|UIViewAnimationOptionAllowUserInteraction
                              animations:^{
-                snap.frame=[artwork convertRect:artwork.bounds toView:host];
-                snap.layer.cornerRadius=12;
+                artwork.transform=CGAffineTransformIdentity;
+                artwork.layer.cornerRadius=restRadius;
             } completion:^(__unused BOOL f){
-                artwork.alpha=1;
-                [snap removeFromSuperview];
+                // Interrupted (quick dismiss / merged open): land the
+                // real view at its rest pose, never parked transformed.
+                artwork.transform=CGAffineTransformIdentity;
+                artwork.layer.cornerRadius=restRadius;
+                objc_setAssociatedObject(artwork,&kMorphingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }];
         }else{
+            objc_setAssociatedObject(artwork,&kMorphingKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             artwork.transform=CGAffineTransformMakeScale(.95,.95);artwork.alpha=.6;
-            [UIView animateWithDuration:.5 delay:.05 usingSpringWithDamping:.92 initialSpringVelocity:.14 options:UIViewAnimationOptionAllowUserInteraction animations:^{artwork.transform=CGAffineTransformIdentity;artwork.alpha=1;}completion:nil];
+            [UIView animateWithDuration:.5 delay:.05 usingSpringWithDamping:.92 initialSpringVelocity:.14 options:UIViewAnimationOptionAllowUserInteraction animations:^{artwork.transform=CGAffineTransformIdentity;artwork.alpha=1;}completion:^(__unused BOOL f){objc_setAssociatedObject(artwork,&kMorphingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}];
         }
     }
 }
@@ -417,12 +493,26 @@ static UIButton *YTMUFooterGlyph(UIView *parent, id target, SEL act, NSString *s
     UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
     b.tag = tag;
     b.tintColor = [UIColor whiteColor];
+    UIImage *img = nil;
     if (@available(iOS 13.0, *)) {
-        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithFont:[UIFont systemFontOfSize:20 weight:UIFontWeightSemibold]];
-        UIImage *img = [[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-        if (img) [b setImage:img forState:UIControlStateNormal];
+        static NSMutableDictionary *glyphCache;
+        if (!glyphCache) glyphCache = [NSMutableDictionary dictionary];
+        img = glyphCache[sym];
+        if (!img) {
+            UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithFont:[UIFont systemFontOfSize:20 weight:UIFontWeightSemibold]];
+            img = [[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            if (img) glyphCache[sym] = img;
+        }
     }
-    if (!b.currentImage) {
+    if (img) {
+        // Created from a layout pass: defer setImage: out of layout.
+        __weak UIButton *weakB = b;
+        dispatch_async(dispatch_get_main_queue(),^{
+            UIButton *bb = weakB;
+            if (bb && bb.currentImage != img)
+                [bb setImage:img forState:UIControlStateNormal];
+        });
+    } else {
         [b setTitle:sym forState:UIControlStateNormal];
         [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         b.titleLabel.font = [UIFont systemFontOfSize:16];
@@ -458,8 +548,8 @@ static UIView *YTMUFooterFindCast(UIView *root) {
     // runs on the next window entry; here the cover springs .97 -> 1 -> done
     // so the dismissal reads as the cover folding back, not a hard cut.
     if(!PlayerV2()||UIAccessibilityIsReduceMotionEnabled())return;
-    // A morph snapshot still parked here would be found as "artwork"
-    // below (>=240 wide at full size) and animated instead of removed.
+    // Real views only, mirroring Enter: the host (background field
+    // included) and the carousel artwork itself collapse in place.
     UIView *host=self.view;
     @try{
         id parent=[self valueForKey:@"parentViewController"];
@@ -468,8 +558,6 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             if([pv isKindOfClass:[UIView class]])host=pv;
         }
     }@catch(NSException*e){host=self.view;}
-    UIView *staleSnap=[host viewWithTag:7317];
-    if(staleSnap)[staleSnap removeFromSuperview];
     NSMutableArray *stack=[NSMutableArray arrayWithObject:host];
     UIView *artwork=nil;
     while(stack.count){UIView *u=stack.lastObject;[stack removeLastObject];if(u.tag!=7317&&u.tag!=7331&&u.tag!=7333&&[u isKindOfClass:UIImageView.class]&&((UIImageView*)u).image&&CGRectGetWidth(u.bounds)>=240){artwork=u;break;}[stack addObjectsFromArray:u.subviews];}
@@ -490,8 +578,9 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             root.layer.anchorPoint=oldAnchor;
             root.layer.position=oldPos;
         }];
+        objc_setAssociatedObject(artwork,&kMorphingKey,@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         artwork.transform=CGAffineTransformMakeScale(.97,.97);artwork.alpha=.85;
-        [UIView animateWithDuration:.4 delay:0 usingSpringWithDamping:.88 initialSpringVelocity:.2 options:UIViewAnimationOptionAllowUserInteraction animations:^{artwork.transform=CGAffineTransformIdentity;artwork.alpha=1;}completion:nil];
+        [UIView animateWithDuration:.4 delay:0 usingSpringWithDamping:.88 initialSpringVelocity:.2 options:UIViewAnimationOptionAllowUserInteraction animations:^{artwork.transform=CGAffineTransformIdentity;artwork.alpha=1;}completion:^(__unused BOOL f){objc_setAssociatedObject(artwork,&kMorphingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}];
     }
 }
 - (void)viewDidLayoutSubviews{%orig;if(!PlayerV2()||CGRectGetWidth(self.view.bounds)<300)return;self.view.backgroundColor=UIColor.clearColor;[self.view setOpaque:NO];
@@ -510,7 +599,14 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             if([pv isKindOfClass:[UIView class]]&&CGRectGetWidth(pv.bounds)>=300)fieldHost=pv;
         }
     }@catch(NSException*e){fieldHost=self.view;}
-    ClearRoot(fieldHost,0);
+    // Merged page up (open or closing): the morph owns the real
+    // components and the background. Freeze: no ClearRoot (it would
+    // recurse into the merged page and clear its chrome fills), no
+    // footer unhide/front (the duplicated bottom row ghost), no
+    // field reorder. The field itself stays exactly where it is --
+    // it IS the background both states share, not a clone to swap.
+    BOOL mergedUp=YTMUMergedLyricsPresent(fieldHost);
+    if(!mergedUp)ClearRoot(fieldHost,0);
     // Vitrine-style artwork field: the cover itself, softened, fills the
     // player behind every control. One view, created once; the image only
     // swaps when the cached artwork pointer changes.
@@ -530,11 +626,12 @@ static UIView *YTMUFooterFindCast(UIView *root) {
         objc_setAssociatedObject(self.view,kField,field,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if(field.superview!=fieldHost)[fieldHost insertSubview:field atIndex:0];
-    else if(fieldHost.subviews.firstObject!=field)[fieldHost sendSubviewToBack:field];
-    field.frame=fieldHost.bounds; field.hidden=!art;
+    else if(!mergedUp&&fieldHost.subviews.firstObject!=field)[fieldHost sendSubviewToBack:field];
+    YTMUSetFrame(field,fieldHost.bounds);
+    if(!mergedUp)YTMUSetHidden(field,!art);
     UIImageView *fieldImage=(UIImageView*)[field viewWithTag:7319];
-    if(fieldImage){fieldImage.frame=field.bounds;UIImage *srcArt=objc_getAssociatedObject(fieldImage,&kFieldArtKey);if(srcArt!=art){objc_setAssociatedObject(fieldImage,&kFieldArtKey,art,OBJC_ASSOCIATION_RETAIN_NONATOMIC);fieldImage.image=art?YTMUBlurredArtwork(art):nil;}}
-    for(CALayer *layer in field.layer.sublayers){ if([layer.name isEqualToString:@"ytmuFieldGradient"]) layer.frame=field.bounds; }
+    if(fieldImage){YTMUSetFrame(fieldImage,field.bounds);UIImage *srcArt=objc_getAssociatedObject(fieldImage,&kFieldArtKey);if(srcArt!=art){objc_setAssociatedObject(fieldImage,&kFieldArtKey,art,OBJC_ASSOCIATION_RETAIN_NONATOMIC);fieldImage.image=art?YTMUBlurredArtwork(art):nil;}}
+    for(CALayer *layer in field.layer.sublayers){ if([layer.name isEqualToString:@"ytmuFieldGradient"]&&!CGRectEqualToRect(layer.frame,field.bounds)) layer.frame=field.bounds; }
     // Level-driven spectrum strip along the field's bottom edge. Heights
     // come from YTMUCurrentAudioLevel (server levels or the live tap peak);
     // with neither source the bars rest flat instead of animating a fake.
@@ -566,8 +663,8 @@ static UIView *YTMUFooterFindCast(UIView *root) {
     // bars read as a dashed line straight through the transport row.
     CGRect stripAnchor = (fieldHost == self.view) ? self.view.bounds
         : [self.view convertRect:self.view.bounds toView:fieldHost];
-    strip.frame = CGRectMake(16, CGRectGetMaxY(stripAnchor) - 76, CGRectGetWidth(field.bounds) - 32, 56);
-    if (!art) strip.hidden = YES;
+    YTMUSetFrame(strip,CGRectMake(16, CGRectGetMaxY(stripAnchor) - 76, CGRectGetWidth(field.bounds) - 32, 56));
+    if (!art || mergedUp) YTMUSetHidden(strip,YES);
     // Vitrine-style in-place restyle (dump-verified hierarchy: NPVC.view
     // is the bottom strip; carousel/header/tab pages are siblings under
     // YTMWatchView). Native controls stay native -- we only declutter
@@ -579,6 +676,13 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             if (parent && [parent respondsToSelector:@selector(view)]) host = [parent valueForKey:@"view"];
         } @catch (NSException *e) { host = nil; }
         if (!host) host = self.view;
+        // Merged up: footer/tab/ELM state was recorded + hidden by
+        // the morph for its swap-frame restore; touching hidden,
+        // frame or z-order here resurrects the player bottom row
+        // over the merged page (frames f024-f041 ghost). Freeze the
+        // whole block until the merged view leaves the hierarchy;
+        // the morph's restore + the next pass here re-show cleanly.
+        if (mergedUp) return;
         CGFloat hW = CGRectGetWidth(host.bounds), hH = CGRectGetHeight(host.bounds);
         BOOL portraitF = hW <= hH;
         // Hide the tab pages (the peek sheet under the controls).
@@ -587,7 +691,7 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             if (parent && [parent respondsToSelector:@selector(childViewControllers)]) {
                 for (UIViewController *child in [parent valueForKey:@"childViewControllers"]) {
                     if ([NSStringFromClass(child.class) containsString:@"PlayerTab"] && child.isViewLoaded && child.view) {
-                        child.view.hidden = YES;
+                        YTMUSetHidden(child.view,YES);
                     }
                 }
             }
@@ -602,7 +706,7 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             NSInteger avisits = 0;
             while (astack.count && avisits++ < 4000) {
                 UIView *u = astack.lastObject; [astack removeLastObject];
-                if ([NSStringFromClass(u.class) containsString:@"YTELMView"]) { u.hidden = YES; continue; }
+                if ([NSStringFromClass(u.class) containsString:@"YTELMView"]) { YTMUSetHidden(u,YES); continue; }
                 [astack addObjectsFromArray:u.subviews];
             }
         }
@@ -622,7 +726,7 @@ static UIView *YTMUFooterFindCast(UIView *root) {
         }
         UIView *footer = objc_getAssociatedObject(host, &kFooterKey);
         if (!portraitF) {
-            if (footer) footer.hidden = YES;
+            if (footer) YTMUSetHidden(footer,YES);
         } else {
             // Create on first portrait pass REGARDLESS of musicMode: the
             // carousel has no bounds yet on the first layout, and NPVC
@@ -643,11 +747,11 @@ static UIView *YTMUFooterFindCast(UIView *root) {
                 if (safeBottom == 0 && host.window) safeBottom = host.window.safeAreaInsets.bottom;
             }
             CGFloat fy = hH - safeBottom - 50;
-            footer.frame = CGRectMake(0, fy, hW, 44);
-            footer.hidden = !musicMode;
-            UIView *lb = [footer viewWithTag:7361]; if (lb) lb.frame = CGRectMake(16, 0, 44, 44);
-            UIView *cb = [footer viewWithTag:7362]; if (cb) { cb.frame = CGRectMake(hW / 2.0 - 22, 0, 44, 44); cb.hidden = !YTMUFooterFindCast(host); }
-            UIView *qb = [footer viewWithTag:7363]; if (qb) qb.frame = CGRectMake(hW - 60, 0, 44, 44);
+            YTMUSetFrame(footer,CGRectMake(0, fy, hW, 44));
+            YTMUSetHidden(footer,!musicMode);
+            UIView *lb = [footer viewWithTag:7361]; if (lb) YTMUSetFrame(lb,CGRectMake(16, 0, 44, 44));
+            UIView *cb = [footer viewWithTag:7362]; if (cb) { YTMUSetFrame(cb,CGRectMake(hW / 2.0 - 22, 0, 44, 44)); YTMUSetHidden(cb,!YTMUFooterFindCast(host)); }
+            UIView *qb = [footer viewWithTag:7363]; if (qb) YTMUSetFrame(qb,CGRectMake(hW - 60, 0, 44, 44));
             if(host.subviews.lastObject!=footer)[host bringSubviewToFront:footer];
         }
     }
@@ -659,12 +763,13 @@ static UIView *YTMUFooterFindCast(UIView *root) {
     if (!field || field.hidden) return;
     UIView *strip = objc_getAssociatedObject(field, &kSpectrumKey);
     if (!strip) return;
+    if (YTMUMergedLyricsPresent(self.view)) { YTMUSetHidden(strip,YES); return; }
     float level = YTMUCurrentAudioLevel();
     // No level source / silence: hide outright. Resting flat bars are
     // indistinguishable from a dashed separator through the transport.
-    if (level < 0.03f) { strip.hidden = YES; return; }
-    strip.hidden = NO;
-    strip.alpha = MIN(1.0, 0.35 + level * 1.6);
+    if (level < 0.03f) { YTMUSetHidden(strip,YES); return; }
+    YTMUSetHidden(strip,NO);
+    YTMUSetAlpha(strip,MIN(1.0, 0.35 + level * 1.6));
     double pos = [g_activePlayer respondsToSelector:@selector(currentVideoMediaTime)] ? [g_activePlayer currentVideoMediaTime] : g_currentPlaybackTime;
     CGFloat W = CGRectGetWidth(strip.bounds), H = CGRectGetHeight(strip.bounds);
     NSUInteger n = strip.subviews.count;
@@ -709,7 +814,8 @@ static UIView *YTMUFooterFindCast(UIView *root) {
 %hook YTMPlayerHeaderView
 - (void)layoutSubviews{
     %orig;if(!PlayerV2()||CGRectGetWidth(self.bounds)<300)return;
-    self.backgroundColor=UIColor.clearColor;self.opaque=NO;
+    if(YTMUMergedLyricsPresent(self))return; // morph owns native chrome
+    YTMUSetBg(self,UIColor.clearColor);self.opaque=NO;
     NSMutableArray*buttons=[NSMutableArray array];for(UIView*v in self.subviews)if(IsButton(v)&&!v.hidden&&CGRectGetWidth(v.bounds)>=30)[buttons addObject:v];
     for(UIView*v in buttons){ApplyCircle(v,.26);ApplyDrop(v,.20,8,3);}
     // Audio / Video stays one grouped glass switch when present: it is a
@@ -720,24 +826,29 @@ static UIView *YTMUFooterFindCast(UIView *root) {
 
 @interface YTMPlayerCarouselCell:UICollectionViewCell@end
 %hook YTMPlayerCarouselCell
-- (void)prepareForReuse{%orig;self.contentView.alpha=1;self.contentView.transform=CGAffineTransformIdentity;[self setNeedsLayout];}
-- (void)didMoveToWindow{%orig;[self setNeedsLayout];if(self.window)[self layoutIfNeeded];}
+- (void)prepareForReuse{%orig;if(YTMUMergedLyricsPresent(self))return;self.contentView.alpha=1;self.contentView.transform=CGAffineTransformIdentity;[self setNeedsLayout];}
+- (void)didMoveToWindow{%orig;[self setNeedsLayout];if(self.window&&!YTMUMergedLyricsPresent(self))[self layoutIfNeeded];}
 - (void)layoutSubviews{
     %orig;if(!PlayerV2()||CGRectGetWidth(self.bounds)<300)return;
-    self.backgroundColor=UIColor.clearColor;self.contentView.backgroundColor=UIColor.clearColor;self.contentView.opaque=NO;self.clipsToBounds=NO;
+    // Merged morph moves/hides the REAL cover in place; this hook's
+    // distance scale/alpha/radius writes would overwrite the flight
+    // every pass. Freeze until the merged view leaves, then the
+    // rest pose below re-asserts itself on the next pass.
+    if(YTMUMergedLyricsPresent(self))return;
+    YTMUSetBg(self,UIColor.clearColor);YTMUSetBg(self.contentView,UIColor.clearColor);self.contentView.opaque=NO;self.clipsToBounds=NO;
     NSMutableArray*queue=[NSMutableArray arrayWithObject:self.contentView];
-    while(queue.count){UIView*v=queue.firstObject;[queue removeObjectAtIndex:0];[queue addObjectsFromArray:v.subviews];if(IsArtwork(v)&&CGRectGetWidth(v.bounds)>=240&&CGRectGetHeight(v.bounds)>=240){v.layer.cornerRadius=12.;v.layer.cornerCurve=kCACornerCurveContinuous;v.layer.masksToBounds=YES;v.layer.borderWidth=.8;v.layer.borderColor=[UIColor colorWithWhite:1 alpha:.22].CGColor;ApplyDrop(v.superview,.30,24,12);
+    while(queue.count){UIView*v=queue.firstObject;[queue removeObjectAtIndex:0];[queue addObjectsFromArray:v.subviews];if(IsArtwork(v)&&CGRectGetWidth(v.bounds)>=240&&CGRectGetHeight(v.bounds)>=240){BOOL morphing=[objc_getAssociatedObject(v,&kMorphingKey)boolValue];if(!morphing&&v.layer.cornerRadius!=12.)v.layer.cornerRadius=12.;if(v.layer.cornerCurve!=kCACornerCurveContinuous)v.layer.cornerCurve=kCACornerCurveContinuous;if(!v.layer.masksToBounds)v.layer.masksToBounds=YES;if(v.layer.borderWidth!=.8)v.layer.borderWidth=.8;{CGColorRef bc=[UIColor colorWithWhite:1 alpha:.22].CGColor;if(!v.layer.borderColor||!CGColorEqualToColor(v.layer.borderColor,bc))v.layer.borderColor=bc;}ApplyDrop(v.superview,.30,24,12);
         // AspectFit: the mount is wider than tall (428x388), so Fill
         // crops the square art top/bottom (538 screenshot). Fit shows
         // the whole square centered over the field, like the reference.
-        ((UIImageView*)v).contentMode=UIViewContentModeScaleAspectFit;
+        if(((UIImageView*)v).contentMode!=UIViewContentModeScaleAspectFit)((UIImageView*)v).contentMode=UIViewContentModeScaleAspectFit;
         // The black base behind the card must wear the SAME radius, or its
         // own corners peek out past the artwork's clip and the card reads
         // as "image radius != base radius". cornerRadius rounds a layer's
         // background paint WITHOUT masksToBounds, so this must not set
         // clipping here -- the drop shadow lives on these views and a clip
         // would amputate it.
-        for(UIView*base=v.superview;base&&base!=self.contentView&&base!=self;base=base.superview){base.layer.cornerRadius=12.;base.layer.cornerCurve=kCACornerCurveContinuous;}
+        for(UIView*base=v.superview;base&&base!=self.contentView&&base!=self;base=base.superview){if(base.layer.cornerRadius!=12.)base.layer.cornerRadius=12.;if(base.layer.cornerCurve!=kCACornerCurveContinuous)base.layer.cornerCurve=kCACornerCurveContinuous;}
         // Carousel depth: the centered page sits full-size, neighbours
         // shrink and dim as they leave center (Vitrine's cover rest).
         {
@@ -751,13 +862,16 @@ static UIView *YTMUFooterFindCast(UIView *root) {
                 dist = MIN(1., fabs(CGRectGetMidX(f) - visMid) / MAX(1., CGRectGetWidth(cv.bounds) / 2));
             }
             CGFloat ar = CGRectGetWidth(v.bounds) / MAX(1., CGRectGetHeight(v.bounds));
-            if (ar > .8 && ar < 1.25) {
+            // Enter/disappear flight on the real artwork: do not
+            // overwrite its transform/alpha with the rest pose.
+            if (ar > .8 && ar < 1.25 && !morphing) {
                 // Shrink harder than the old .06: at .06 the neighbour's
                 // edge still peeked into the centered page during the
                 // swipe (Build 503 screenshot 3's bright frame on the
                 // left/top). .12 + stronger dim keeps only a hint of it.
-                v.transform = CGAffineTransformMakeScale(1 - .12 * dist, 1 - .12 * dist);
-                v.alpha = 1 - .45 * dist;
+                CGAffineTransform rest = CGAffineTransformMakeScale(1 - .12 * dist, 1 - .12 * dist);
+                if(!CGAffineTransformEqualToTransform(v.transform,rest))v.transform = rest;
+                YTMUSetAlpha(v,1 - .45 * dist);
             }
         }}}
 }
@@ -766,11 +880,28 @@ static UIView *YTMUFooterFindCast(UIView *root) {
 @interface YTMNowPlayingView:UIView@end
 %hook YTMNowPlayingView
 - (void)layoutSubviews{
-    %orig;if(!PlayerV2())return;self.backgroundColor=UIColor.clearColor;self.opaque=NO;
+    %orig;if(!PlayerV2())return;YTMUSetBg(self,UIColor.clearColor);self.opaque=NO;
+    // Merged page up: freeze title/mic/volume/controls-frame writes.
+    // The morph moves or has hidden the real title/transport; our
+    // truncation, mic centring and volume-pill placement would fight
+    // the flight and ghost through the close morph's clear backdrop.
+    // Only our own pill + the mic bar (merged has its own volume +
+    // Sing controls) are held invisible; alpha for the mic because
+    // VocalSeparation's layout hook re-asserts hidden=NO every pass
+    // (link order unknown), while nothing else writes its alpha.
+    // Both restore on the first pass after the merged view leaves.
+    if(YTMUMergedLyricsPresent(self)){
+        UIView *pill=objc_getAssociatedObject(self,&kVolumeKey);
+        YTMUSetHidden(pill,YES);
+        for(UIView *v in self.subviews)
+            if([NSStringFromClass(v.class) isEqualToString:@"YTMUVocalSeparationBar"])
+                YTMUSetAlpha(v,0);
+        return;
+    }
     for(UIView*v in self.subviews){
         NSString *clsName=NSStringFromClass(v.class);
         if([clsName containsString:@"YTQTMButton"]||[clsName hasPrefix:@"YTQQ"])continue;
-        if([v isKindOfClass:UILabel.class]){UILabel*l=(UILabel*)v;if(l.font.pointSize>=18&&!l.adjustsFontSizeToFitWidth){l.font=[UIFont fontWithDescriptor:[l.font.fontDescriptor fontDescriptorWithSymbolicTraits:l.font.fontDescriptor.symbolicTraits|UIFontDescriptorTraitBold] size:l.font.pointSize];l.adjustsFontSizeToFitWidth=YES;l.minimumScaleFactor=.75;l.lineBreakMode=NSLineBreakByTruncatingTail;}l.layer.shadowColor=UIColor.blackColor.CGColor;l.layer.shadowOpacity=.28;l.layer.shadowRadius=4;l.layer.shadowOffset=CGSizeMake(0,1);}
+        if([v isKindOfClass:UILabel.class]){UILabel*l=(UILabel*)v;if(l.font.pointSize>=18&&!l.adjustsFontSizeToFitWidth){if(!(l.font.fontDescriptor.symbolicTraits&UIFontDescriptorTraitBold))l.font=[UIFont fontWithDescriptor:[l.font.fontDescriptor fontDescriptorWithSymbolicTraits:l.font.fontDescriptor.symbolicTraits|UIFontDescriptorTraitBold] size:l.font.pointSize];l.adjustsFontSizeToFitWidth=YES;if(l.minimumScaleFactor!=.75)l.minimumScaleFactor=.75;if(l.lineBreakMode!=NSLineBreakByTruncatingTail)l.lineBreakMode=NSLineBreakByTruncatingTail;}if(l.layer.shadowOpacity!=.28){l.layer.shadowColor=UIColor.blackColor.CGColor;l.layer.shadowOpacity=.28;l.layer.shadowRadius=4;l.layer.shadowOffset=CGSizeMake(0,1);}}
         if(IsButton(v)&&!v.hidden&&CGRectGetWidth(v.bounds)>=34){CGFloat r=MIN(20,CGRectGetHeight(v.bounds)/2);ApplyGlass(v,v.bounds,r,.24);}
         // The ACTION CHIP row (like / dislike / lyrics / comments / queue):
         // pill-shaped chips in this view get the song glass too -- the first
@@ -789,81 +920,203 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             BOOL lyricChip=(v.tag==9777||v.tag==9778||objc_getAssociatedObject(v,@selector(ytmu_isLyricsButton))!=nil);
             if(cr>=h*0.44&&![v isKindOfClass:UIVisualEffectView.class]&&!lyricChip){
                 UIVisualEffectView*g=Glass(v,UIBlurEffectStyleSystemChromeMaterialDark);
-                g.hidden=NO;g.frame=v.bounds;g.layer.cornerRadius=h/2;g.layer.cornerCurve=kCACornerCurveContinuous;
-                g.contentView.backgroundColor=UIColor.clearColor;
-                g.layer.borderColor=[UIColor colorWithWhite:1 alpha:.24].CGColor;g.layer.borderWidth=.6;
+                YTMUSetHidden(g,NO);YTMUSetFrame(g,v.bounds);if(g.layer.cornerRadius!=h/2)g.layer.cornerRadius=h/2;if(g.layer.cornerCurve!=kCACornerCurveContinuous)g.layer.cornerCurve=kCACornerCurveContinuous;
+                YTMUSetBg(g.contentView,UIColor.clearColor);
+                {CGColorRef bc=[UIColor colorWithWhite:1 alpha:.24].CGColor;if(!g.layer.borderColor||!CGColorEqualToColor(g.layer.borderColor,bc))g.layer.borderColor=bc;}if(g.layer.borderWidth!=.6)g.layer.borderWidth=.6;
                 // the glass sits AT index 0 (behind YT's own pill paint);
                 // behind an OPAQUE stock background it is invisible, so
                 // clear the host's own fill and let the glass carry it.
-                v.backgroundColor=UIColor.clearColor;v.layer.backgroundColor=UIColor.clearColor.CGColor;
+                YTMUSetBg(v,UIColor.clearColor);YTMUSetLayerBg(v.layer,UIColor.clearColor.CGColor);
                 if(v.subviews.firstObject!=g)[v sendSubviewToBack:g];
             }
         }
     }
-    // Sing mic (VocalSeparation's bar, anchored top-right of this strip
-    // by its own layout hook): it floated right of the title as a dark
-    // filled disc, the one non-glass, non-bare-glyph control on the page.
-    // Restyle the handle to the header buttons' glass circle with a bare
-    // mic glyph, centre it on the title's centre line, and keep the
-    // title from running underneath it. Frame writes would fight the
-    // bar's own layout hook (hook order is link order, not guaranteed),
-    // so the vertical alignment rides a transform: the bar's centre is
-    // transform-invariant, so the delta is stable whichever hook runs
-    // last, and the expanded panel (height > 50) clears it.
+    // Title + Sing mic. Root cause of the broken marquee (video
+    // f001-f023): the native title is a marquee with TWO label copies
+    // scrolling through a full-width container, and the mic bar
+    // (44pt, top-right, added by VocalSeparation) sits on top of the
+    // container's right end. The old clamp only fired when the title
+    // label was a DIRECT subview of this strip -- it never is, it
+    // lives inside the marquee container -- so nothing reserved the
+    // mic's width and both copies scrolled under it.
+    // Fix: one copy, truncated. Hide every duplicate copy, kill the
+    // marquee animations on the copies and their title-only
+    // ancestors, reset the primary copy to the title row's left edge
+    // with a width that stops 10pt short of the mic (or the strip's
+    // right margin when the mic is hidden/expanded), tail-truncate
+    // with the existing shrink-to-fit floor, and clip+shrink a
+    // title-only container to the same limit so even a timer-driven
+    // marquee cannot paint under the mic between layout passes.
+    // The mic handle keeps the header buttons' glass circle + bare
+    // white mic glyph, centred on the title line via transform
+    // (frame writes would fight the bar's own layout hook; the
+    // centre is transform-invariant, expanded panel clears it).
     {
         UIView *micBar = nil;
         for (UIView *v in self.subviews)
             if ([NSStringFromClass(v.class) isEqualToString:@"YTMUVocalSeparationBar"]) { micBar = v; break; }
-        if (micBar && !micBar.hidden && CGRectGetWidth(self.bounds) >= 300) {
-            UILabel *title = nil;
+        BOOL micVisible = micBar && !micBar.hidden &&
+            CGRectGetHeight(micBar.bounds) <= 50 &&
+            CGRectGetWidth(self.bounds) >= 300;
+        if (micBar) YTMUSetAlpha(micBar,1); // merged freeze held it at 0
+        // Title copies: largest type in the strip, same text/size/row.
+        // Hidden copies still count -- we hid the duplicates, and YT
+        // may hide either copy; excluding hidden labels would lose
+        // the group on the next pass and un-truncate the title.
+        NSMutableArray<UILabel *> *copies = [NSMutableArray array];
+        if (CGRectGetWidth(self.bounds) >= 300) {
             NSMutableArray *tstack = [NSMutableArray arrayWithObject:self];
             NSInteger tvisits = 0;
+            UILabel *seed = nil; CGFloat seedY = 0;
+            NSMutableArray<UILabel *> *cands = [NSMutableArray array];
             while (tstack.count && tvisits++ < 2000) {
                 UIView *u = tstack.lastObject; [tstack removeLastObject];
                 if (u == micBar) continue;
-                if ([u isKindOfClass:[UILabel class]] && !u.hidden) {
+                if ([u isKindOfClass:[UILabel class]]) {
                     UILabel *l = (UILabel *)u;
-                    if (l.text.length && l.font.pointSize >= 17 && CGRectGetWidth(l.bounds) >= 80 &&
-                        (!title || l.font.pointSize > title.font.pointSize)) title = l;
+                    if (l.text.length && l.font.pointSize >= 17 &&
+                        CGRectGetWidth(l.bounds) >= 60 &&
+                        CGRectGetHeight(l.bounds) <= 44) {
+                        [cands addObject:l];
+                        CGFloat y = CGRectGetMinY([l convertRect:l.bounds toView:self]);
+                        if (!seed || l.font.pointSize > seed.font.pointSize ||
+                            (l.font.pointSize == seed.font.pointSize && y < seedY)) {
+                            seed = l; seedY = y;
+                        }
+                    }
                 }
                 [tstack addObjectsFromArray:u.subviews];
             }
+            if (seed) {
+                for (UILabel *l in cands) {
+                    CGFloat y = CGRectGetMinY([l convertRect:l.bounds toView:self]);
+                    if ([l.text isEqualToString:seed.text] &&
+                        fabs(l.font.pointSize - seed.font.pointSize) <= .5 &&
+                        fabs(y - seedY) <= 4)
+                        [copies addObject:l];
+                }
+            }
+        }
+        UILabel *title = nil;
+        if (copies.count) {
+            // Primary = leftmost copy; identity does not matter, its
+            // frame is reset to the row's left edge below.
+            title = copies.firstObject;
+            CGFloat titleX = CGRectGetMinX([title convertRect:title.bounds toView:self]);
+            for (UILabel *l in copies) {
+                CGFloat x = CGRectGetMinX([l convertRect:l.bounds toView:self]);
+                if (x < titleX) { title = l; titleX = x; }
+            }
+            UIView *container = title.superview;
+            CGFloat limit = micVisible
+                ? CGRectGetMinX(micBar.frame) - 10
+                : CGRectGetWidth(self.bounds) - 16;
+            if (limit > 96) {
+                for (UILabel *l in copies) {
+                    [l.layer removeAllAnimations];
+                    if (l != title) YTMUSetHidden(l,YES);
+                }
+                // Marquee animation may live on a title-only ancestor
+                // (container transform/center). Kill it there too;
+                // a taller ancestor also carries the artist row, so
+                // its animations are not ours to kill.
+                for (UIView *a = container; a && a != self; a = a.superview) {
+                    if (CGRectGetHeight(a.bounds) > 50) break;
+                    [a.layer removeAllAnimations];
+                    if (a.superview == self) break;
+                }
+                // Reset marquee transforms BEFORE measuring, or the
+                // converted rects bake in the scroll offset and the
+                // reset afterwards shifts the title by that offset.
+                if (!CGAffineTransformIsIdentity(title.transform))
+                    title.transform = CGAffineTransformIdentity;
+                if (container && container != self &&
+                    CGRectGetHeight(container.bounds) <= 50 &&
+                    !CGAffineTransformIsIdentity(container.transform) &&
+                    container.transform.b == 0 && container.transform.c == 0)
+                    container.transform = CGAffineTransformIdentity;
+                CGRect tr = [title convertRect:title.bounds toView:self];
+                CGRect cr = container && container != self
+                    ? [container convertRect:container.bounds toView:self] : self.bounds;
+                CGFloat left = MAX(CGRectGetMinX(cr), 16);
+                if (left > CGRectGetWidth(self.bounds) / 2) left = 16;
+                if (limit > left + 80) {
+                    YTMUSetHidden(title,NO);
+                    if (title.numberOfLines != 1) title.numberOfLines = 1;
+                    if (title.lineBreakMode != NSLineBreakByTruncatingTail)
+                        title.lineBreakMode = NSLineBreakByTruncatingTail;
+                    if (!title.adjustsFontSizeToFitWidth)
+                        title.adjustsFontSizeToFitWidth = YES;
+                    if (title.minimumScaleFactor != .75)
+                        title.minimumScaleFactor = .75;
+                    if (title.textAlignment != NSTextAlignmentLeft)
+                        title.textAlignment = NSTextAlignmentLeft;
+                    CGRect want = CGRectMake(left, CGRectGetMinY(tr),
+                                             limit - left, CGRectGetHeight(tr));
+                    if (container) {
+                        CGRect wantInContainer = [self convertRect:want toView:container];
+                        YTMUSetFrame(title,wantInContainer);
+                    }
+                    // Clip a title-only container at the same limit:
+                    // the reserved mic width holds even if YT
+                    // re-frames the copies inside it between our
+                    // layout passes. Expand back when the mic goes
+                    // away, or the clip would keep the old limit.
+                    if (container && container != self &&
+                        CGRectGetHeight(container.bounds) <= 50 &&
+                        fabs(CGRectGetMaxX(cr) - limit) > .5) {
+                        if (!container.clipsToBounds) container.clipsToBounds = YES;
+                        CGRect wantContainer = CGRectMake(CGRectGetMinX(cr),
+                            CGRectGetMinY(cr), limit - CGRectGetMinX(cr),
+                            CGRectGetHeight(cr));
+                        if (container.superview)
+                            YTMUSetFrame(container,
+                                [self convertRect:wantContainer
+                                           toView:container.superview]);
+                    }
+                }
+            }
+        }
+        if (micBar && !micBar.hidden && CGRectGetWidth(self.bounds) >= 300) {
             UIButton *handle = nil;
             for (UIView *v in micBar.subviews)
                 if ([v isKindOfClass:[UIButton class]]) { handle = (UIButton *)v; break; }
             if (handle) {
-                handle.backgroundColor = UIColor.clearColor;
-                handle.layer.borderWidth = .7;
-                handle.layer.borderColor = [UIColor colorWithWhite:1 alpha:.26].CGColor;
-                handle.layer.shadowOpacity = .20;
-                handle.layer.shadowRadius = 8;
-                handle.layer.shadowOffset = CGSizeMake(0, 3);
-                handle.tintColor = UIColor.whiteColor;
+                YTMUSetBg(handle,UIColor.clearColor);
+                if (handle.layer.borderWidth != .7) handle.layer.borderWidth = .7;
+                {CGColorRef bc=[UIColor colorWithWhite:1 alpha:.26].CGColor;
+                 if(!handle.layer.borderColor||!CGColorEqualToColor(handle.layer.borderColor,bc))
+                     handle.layer.borderColor=bc;}
+                ApplyDrop(handle,.20,8,3);
+                if (handle.tintColor != UIColor.whiteColor)
+                    handle.tintColor = UIColor.whiteColor;
                 if (handle.tag != 7364) {
-                    handle.tag = 7364;
-                    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithFont:[UIFont systemFontOfSize:20 weight:UIFontWeightSemibold]];
-                    UIImage *img = [[UIImage systemImageNamed:@"mic" withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-                    if (img) [handle setImage:img forState:UIControlStateNormal];
+                    handle.tag = 7364; // pending/done marker, set before defer
+                    __weak UIButton *weakHandle = handle;
+                    dispatch_async(dispatch_get_main_queue(),^{
+                        UIButton *h = weakHandle; if (!h) return;
+                        static UIImage *micImg;
+                        static dispatch_once_t micOnce;
+                        dispatch_once(&micOnce,^{
+                            UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithFont:[UIFont systemFontOfSize:20 weight:UIFontWeightSemibold]];
+                            micImg = [[UIImage systemImageNamed:@"mic" withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+                        });
+                        if (micImg && h.currentImage != micImg)
+                            [h setImage:micImg forState:UIControlStateNormal];
+                    });
                 }
                 ApplyCircle(handle, .26);
             }
             if (CGRectGetHeight(micBar.bounds) > 50) {
-                micBar.transform = CGAffineTransformIdentity;
+                if (!CGAffineTransformIsIdentity(micBar.transform))
+                    micBar.transform = CGAffineTransformIdentity;
             } else if (title) {
                 CGRect tr = [title convertRect:title.bounds toView:self];
                 CGFloat dy = CGRectGetMidY(tr) - micBar.center.y;
-                if (fabs(dy) <= 40)
-                    micBar.transform = CGAffineTransformMakeTranslation(0, dy);
-                // Title stops short of the mic instead of sliding under
-                // it (only when the title is a direct subview, so the
-                // frame write is in this view's coordinates).
-                if (title.superview == self) {
-                    CGFloat limit = CGRectGetMinX(micBar.frame) - 10;
-                    if (CGRectGetMaxX(title.frame) > limit && limit > CGRectGetMinX(title.frame) + 80) {
-                        CGRect f = title.frame;
-                        f.size.width = limit - f.origin.x;
-                        title.frame = f;
-                    }
+                if (fabs(dy) <= 40) {
+                    CGAffineTransform t = CGAffineTransformMakeTranslation(0, dy);
+                    if (!CGAffineTransformEqualToTransform(micBar.transform,t))
+                        micBar.transform = t;
                 }
             }
             if(self.subviews.lastObject!=micBar)[self bringSubviewToFront:micBar];
@@ -927,7 +1180,7 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             if (CGRectGetWidth(self.bounds) >= 300 && !timeC.hidden && !controls.hidden) {
                 CGFloat need = CGRectGetMaxY(tf) + 8 - CGRectGetMinY(cf);
                 if (need > 0.5 && need <= 16) {
-                    CGRect f = controls.frame; f.origin.y += need; controls.frame = f;
+                    CGRect f = controls.frame; f.origin.y += need; YTMUSetFrame(controls,f);
                     cf = [controls convertRect:controls.bounds toView:self];
                 }
             }
@@ -952,21 +1205,21 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             } else if (belowTop - CGRectGetMaxY(cf) >= rowH + 8) {
                 CGRect f = controls.frame;
                 f.origin.y += rowH;
-                controls.frame = f;
+                YTMUSetFrame(controls,f);
                 y = CGRectGetMinY(cf) + 4;
                 place = YES;
             }
-            pill.hidden = !place;
+            YTMUSetHidden(pill,!place);
             if (place) {
-                pill.frame = CGRectMake(CGRectGetMinX(tf), y, CGRectGetWidth(tf), 30);
+                YTMUSetFrame(pill,CGRectMake(CGRectGetMinX(tf), y, CGRectGetWidth(tf), 30));
                 UIView *glass = [pill viewWithTag:8578];
                 UIView *vol = [pill viewWithTag:8579];
-                if (glass) glass.frame = pill.bounds;
-                if (vol) vol.frame = CGRectInset(pill.bounds, 10, 2);
+                if (glass) YTMUSetFrame(glass,pill.bounds);
+                if (vol) YTMUSetFrame(vol,CGRectInset(pill.bounds, 10, 2));
                 if(self.subviews.lastObject!=pill)[self bringSubviewToFront:pill];
             }
         } else if (pill) {
-            pill.hidden = YES;
+            YTMUSetHidden(pill,YES);
         }
     }
 }
@@ -975,7 +1228,7 @@ static UIView *YTMUFooterFindCast(UIView *root) {
 @interface YTMPlayerControlsView:UIView@end
 %hook YTMPlayerControlsView
 - (void)layoutSubviews{
-    %orig;if(!PlayerV2())return;self.backgroundColor=UIColor.clearColor;
+    %orig;if(!PlayerV2())return;YTMUSetBg(self,UIColor.clearColor);
     // This pass is the ONLY role assignment (see YTMUTransportRole): it
     // sees the whole row, so play/prev/next are picked by position and
     // class, never by a lone button's size or label. No width gate on
@@ -1033,13 +1286,19 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             if (!YTMUIsAuxTransport(btns[i])) { nextBtn = btns[i]; break; }
         }
     }
-    BOOL alignRow = CGRectGetWidth(self.bounds) >= 300;
+    // Merged up: the real transport row is being moved or is hidden
+    // for the swap; centre-line frame nudges would fight the morph.
+    // Roles + bare white glyphs are still maintained below so the
+    // row is correct at the swap frame it reappears.
+    BOOL alignRow = CGRectGetWidth(self.bounds) >= 300 &&
+        !YTMUMergedLyricsPresent(self);
     for (UIView *v in btns) {
         YTMUTransportRole role = (v == playBtn) ? YTMUTransportRolePlay
             : (v == prevBtn) ? YTMUTransportRolePrev
             : (v == nextBtn) ? YTMUTransportRoleNext
             : YTMUTransportRoleAux;
-        objc_setAssociatedObject(v, &kTransportRoleKey, @(role), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (YTMUStoredRole(v) != role)
+            objc_setAssociatedObject(v, &kTransportRoleKey, @(role), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         // One centre line for the row: glyphs centre in their own
         // bounds, so a taller/shorter sibling reads as floating unless
         // the centres agree. Small deltas only -- a big one is YT
@@ -1048,7 +1307,7 @@ static UIView *YTMUFooterFindCast(UIView *root) {
         if (alignRow && v != playBtn) {
             CGFloat dy = playBtn.center.y - v.center.y;
             if (fabs(dy) > 0.5 && fabs(dy) <= 14) {
-                CGRect f = v.frame; f.origin.y += dy; v.frame = f;
+                CGRect f = v.frame; f.origin.y += dy; YTMUSetFrame(v,f);
             }
         }
         ApplyDrop(v, role == YTMUTransportRolePlay ? .30 : .10,
@@ -1105,7 +1364,8 @@ static UIView *YTMUFooterFindCast(UIView *root) {
 %hook YTMTimeControl
 - (void)layoutSubviews{
     %orig;if(!PlayerV2()||CGRectGetWidth(self.bounds)<200)return;
-    self.backgroundColor=UIColor.clearColor;self.layer.cornerCurve=kCACornerCurveContinuous;
+    if(YTMUMergedLyricsPresent(self))return; // morph owns seek/times
+    YTMUSetBg(self,UIColor.clearColor);if(self.layer.cornerCurve!=kCACornerCurveContinuous)self.layer.cornerCurve=kCACornerCurveContinuous;
     UIView *scrub=nil;
     NSMutableArray<UILabel *> *times=[NSMutableArray array];
     NSMutableArray *stack=[NSMutableArray arrayWithObject:self];
@@ -1115,8 +1375,8 @@ static UIView *YTMUFooterFindCast(UIView *root) {
         NSString *n=NSStringFromClass(u.class);
         if(u!=self&&([n containsString:@"Slider"]||[n containsString:@"Scrubber"])){
             if(!scrub)scrub=u;
-            u.layer.cornerRadius=MIN(3,CGRectGetHeight(u.bounds)/2);
-            u.layer.cornerCurve=kCACornerCurveContinuous;
+            {CGFloat cr=MIN(3,CGRectGetHeight(u.bounds)/2);if(u.layer.cornerRadius!=cr)u.layer.cornerRadius=cr;}
+            if(u.layer.cornerCurve!=kCACornerCurveContinuous)u.layer.cornerCurve=kCACornerCurveContinuous;
             continue;   // time labels are siblings of the bar, not in it
         }
         if([u isKindOfClass:[UILabel class]]&&!u.hidden){
@@ -1161,14 +1421,15 @@ static UIView *YTMUFooterFindCast(UIView *root) {
     for(UILabel *l in @[elapsed,total]){
         // Tabular digits: proportional figures made the total time
         // jitter sideways every second and never quite right-align.
-        if(l.font.pointSize>0)
+        if(l.font.pointSize>0 &&
+           !(l.font.fontDescriptor.symbolicTraits&UIFontDescriptorTraitMonoSpace))
             l.font=[UIFont monospacedDigitSystemFontOfSize:l.font.pointSize weight:UIFontWeightRegular];
-        l.adjustsFontSizeToFitWidth=NO;
+        if(l.adjustsFontSizeToFitWidth)l.adjustsFontSizeToFitWidth=NO;
     }
-    elapsed.textAlignment=NSTextAlignmentLeft;
-    total.textAlignment=NSTextAlignmentRight;
-    elapsed.textColor=[UIColor colorWithWhite:1 alpha:.90];
-    total.textColor=[UIColor colorWithWhite:1 alpha:.55];
+    if(elapsed.textAlignment!=NSTextAlignmentLeft)elapsed.textAlignment=NSTextAlignmentLeft;
+    if(total.textAlignment!=NSTextAlignmentRight)total.textAlignment=NSTextAlignmentRight;
+    {UIColor *c=[UIColor colorWithWhite:1 alpha:.90];if(![elapsed.textColor isEqual:c])elapsed.textColor=c;}
+    {UIColor *c=[UIColor colorWithWhite:1 alpha:.55];if(![total.textColor isEqual:c])total.textColor=c;}
     // Same width, same centre line, outer edges flush with the track:
     // elapsed's left edge on the track start, total's right edge on
     // the track end (the total used to sit inset from the bar's end).
@@ -1179,8 +1440,8 @@ static UIView *YTMUFooterFindCast(UIView *root) {
     CGFloat h=MAX(CGRectGetHeight(elapsed.bounds),CGRectGetHeight(total.bounds));
     CGRect er=CGRectMake(CGRectGetMinX(track),cy-h/2,w,h);
     CGRect tr=CGRectMake(CGRectGetMaxX(track)-w,cy-h/2,w,h);
-    if(elapsed.superview)elapsed.frame=[self convertRect:er toView:elapsed.superview];
-    if(total.superview)total.frame=[self convertRect:tr toView:total.superview];
+    if(elapsed.superview)YTMUSetFrame(elapsed,[self convertRect:er toView:elapsed.superview]);
+    if(total.superview)YTMUSetFrame(total,[self convertRect:tr toView:total.superview]);
 }
 %end
 
@@ -1225,7 +1486,7 @@ static void YTMUApplyScrubKnob(UIView *scrub, CGPoint center) {
         [scrub addSubview:knob];
         objc_setAssociatedObject(scrub, &kScrubKnobKey, knob, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (knob.hidden) { knob.hidden = NO; if(scrub.subviews.lastObject!=knob)[scrub bringSubviewToFront:knob]; }
+    if (knob.hidden) { YTMUSetHidden(knob,NO); if(scrub.subviews.lastObject!=knob)[scrub bringSubviewToFront:knob]; }
     if (fabs(center.x - knob.center.x) < 0.25 && fabs(center.y - knob.center.y) < 0.25) return;
     knob.center = center;
 }
@@ -1266,6 +1527,13 @@ static void YTMUAttachScrubberLink(UIView *scrub) {
 %new
 - (void)ytmu_scrubTick:(CADisplayLink *)link {
     (void)link;
+    // Merged up: do not write the native fill/knob every frame --
+    // the morph owns the seek row and the merged page has its own.
+    // Resumes on detach; YT's ~1s pulse re-derives the duration.
+    if (YTMUMergedLyricsPresent(self)) {
+        YTMUSetHidden(objc_getAssociatedObject(self,&kScrubKnobKey),YES);
+        return;
+    }
     double elapsed = 0.0;
     if (g_activePlayer) {
         if ([g_activePlayer respondsToSelector:@selector(currentVideoMediaTime)]) {
@@ -1350,7 +1618,7 @@ static void YTMUAttachScrubberLink(UIView *scrub) {
         YTMUApplyScrubKnob(self, CGPointMake(kx, knobCenter.y));
     } else {
         UIView *knob = objc_getAssociatedObject(self, &kScrubKnobKey);
-        if (knob) knob.hidden = YES;
+        if (knob) YTMUSetHidden(knob,YES);
     }
 }
 %end
@@ -1358,12 +1626,14 @@ static void YTMUAttachScrubberLink(UIView *scrub) {
 @interface YTMPlayerTabView:UIView@end
 %hook YTMPlayerTabView
 - (void)layoutSubviews{
-    %orig;if(!PlayerV2()||CGRectIsEmpty(self.bounds))return;ApplyGlass(self,CGRectInset(self.bounds,8,4),26,.20);
+    %orig;if(!PlayerV2()||CGRectIsEmpty(self.bounds))return;
+    if(YTMUMergedLyricsPresent(self))return;
+    ApplyGlass(self,CGRectInset(self.bounds,8,4),26,.20);
     for(UIView*v in self.subviews){if(IsButton(v)&&!v.hidden){BOOL selected=(v.accessibilityTraits&UIAccessibilityTraitSelected)!=0;if(selected){ApplyGlass(v,CGRectInset(v.bounds,2,2),MIN(22,CGRectGetHeight(v.bounds)/2),.56);UIVisualEffectView*g=objc_getAssociatedObject(v,kGlass);g.contentView.backgroundColor=YTMUSongAccent(.20);g.layer.borderColor=YTMUSongAccent(.58).CGColor;}else{UIVisualEffectView*g=objc_getAssociatedObject(v,kGlass);g.hidden=YES;v.backgroundColor=UIColor.clearColor;}}}
 }
 %end
 
 @interface YTMAVSwitch:UIView@end
 %hook YTMAVSwitch
-- (void)layoutSubviews{%orig;if(!PlayerV2()||CGRectIsEmpty(self.bounds))return;ApplyGlass(self,self.bounds,MIN(22,CGRectGetHeight(self.bounds)/2),.26);}
+- (void)layoutSubviews{%orig;if(!PlayerV2()||CGRectIsEmpty(self.bounds))return;if(YTMUMergedLyricsPresent(self))return;ApplyGlass(self,self.bounds,MIN(22,CGRectGetHeight(self.bounds)/2),.26);}
 %end

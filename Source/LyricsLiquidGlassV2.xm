@@ -70,26 +70,47 @@ static UIView *YTMUGlassBackdrop(YTMULyricsViewController *vc, const void *key,
         glass.layer.shadowOffset = CGSizeMake(0, 4);
         objc_setAssociatedObject(vc, key, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    glass.frame = frame;
-    glass.layer.cornerRadius = MIN(CGRectGetWidth(frame), CGRectGetHeight(frame)) * 0.5;
-    glass.backgroundColor = YTMUSongGlassFill(0.28);
-    glass.layer.borderColor = YTMUSongGlassBorder(0.38).CGColor;
+    // Value-changed only: this runs from viewDidLayoutSubviews, and
+    // same-value writes / unconditional reorders dirty-mark the host
+    // and re-enter layout (the 0x8BADF00D watchdog class of bug).
+    if (!CGRectEqualToRect(glass.frame, frame)) glass.frame = frame;
+    CGFloat radius = MIN(CGRectGetWidth(frame), CGRectGetHeight(frame)) * 0.5;
+    if (fabs(glass.layer.cornerRadius - radius) > 0.5)
+        glass.layer.cornerRadius = radius;
+    UIColor *fill = YTMUSongGlassFill(0.28);
+    if (![glass.backgroundColor isEqual:fill]) glass.backgroundColor = fill;
+    CGColorRef border = YTMUSongGlassBorder(0.38).CGColor;
+    if (!CGColorEqualToColor(glass.layer.borderColor, border))
+        glass.layer.borderColor = border;
     if (glass.superview != parent) {
         if (below && below.superview == parent) [parent insertSubview:glass belowSubview:below];
         else [parent insertSubview:glass atIndex:0];
+    } else if (below && below.superview == parent) {
+        NSUInteger glassIndex = [parent.subviews indexOfObject:glass];
+        NSUInteger belowIndex = [parent.subviews indexOfObject:below];
+        if (glassIndex != NSNotFound && belowIndex != NSNotFound &&
+            glassIndex > belowIndex)
+            [parent insertSubview:glass belowSubview:below];
     }
     return glass;
 }
 static char kTransportGlassKey, kCloseGlassKey,
             kLyricGlassKey, kQueueGlassKey, kSingGlassKey;
 
+static void YTMULGSetFrameIfChanged(UIView *v, CGRect f) {
+    if (v && !CGRectEqualToRect(v.frame, f)) v.frame = f;
+}
+static void YTMULGSetClearIfNeeded(UIView *v) {
+    if (v && v.backgroundColor != UIColor.clearColor)
+        v.backgroundColor = UIColor.clearColor;
+}
 %hook YTMULyricsViewController
-- (void)viewDidLayoutSubviews{%orig;if(!YTMULyricsV2())return;if(self.artworkImageView){self.artworkImageView.frame=self.view.bounds;self.artworkImageView.contentMode=UIViewContentModeScaleAspectFill;}self.blurView.frame=self.view.bounds;
+- (void)viewDidLayoutSubviews{%orig;if(!YTMULyricsV2())return;if(self.artworkImageView){YTMULGSetFrameIfChanged(self.artworkImageView,self.view.bounds);if(self.artworkImageView.contentMode!=UIViewContentModeScaleAspectFill)self.artworkImageView.contentMode=UIViewContentModeScaleAspectFill;}YTMULGSetFrameIfChanged(self.blurView,self.view.bounds);
 // Blur at FULL alpha: .82 leaked 18% of the sharp, aspect-fill-enlarged
 // cover through, so the face stayed recognisable and its dark hair side
 // formed a near-black block lyric contrast changed across (build 547
 // video). The wash (LyricsSheet YTMUBgOverlayColor) evens what remains.
-if(self.view.tag!=8902)self.blurView.alpha=1.0;/* 8902 = same-page morph in flight: backdrop alpha is being animated, do not reset mid-crossfade */self.darkOverlay.frame=self.view.bounds;
+if(self.blurView.alpha!=1.0)self.blurView.alpha=1.0;YTMULGSetFrameIfChanged(self.darkOverlay,self.view.bounds);
 // Dither down from .48: the sage/red speckle was visible texture over
 // the lyrics, not anti-banding.
 YTMULGApplyDither(self.view,self.darkOverlay,.16);
@@ -97,9 +118,12 @@ YTMULGApplyDither(self.view,self.darkOverlay,.16);
 // band. The artwork/blur/wash already span view.bounds; make sure the
 // table header and the merged panels never paint their own background
 // over it, which is what drew the hard horizontal seam under the header.
-self.tableView.tableHeaderView.backgroundColor=UIColor.clearColor;
-if(self.landscapeArtPanel)self.landscapeArtPanel.backgroundColor=UIColor.clearColor;
-if(self.landscapeInfoPanel)self.landscapeInfoPanel.backgroundColor=UIColor.clearColor;self.tableView.backgroundColor=UIColor.clearColor;self.tableView.separatorStyle=UITableViewCellSeparatorStyleNone;self.tableView.showsVerticalScrollIndicator=NO;
+YTMULGSetClearIfNeeded(self.tableView.tableHeaderView);
+YTMULGSetClearIfNeeded(self.landscapeArtPanel);
+YTMULGSetClearIfNeeded(self.landscapeInfoPanel);
+YTMULGSetClearIfNeeded(self.tableView);
+if(self.tableView.separatorStyle!=UITableViewCellSeparatorStyleNone)self.tableView.separatorStyle=UITableViewCellSeparatorStyleNone;
+if(self.tableView.showsVerticalScrollIndicator)self.tableView.showsVerticalScrollIndicator=NO;
     // Slow drift on the lyrics backdrop too (same 24s ease-in-out loop as
     // the player's field; once per view thanks to the key check).
     if(self.artworkImageView&&!UIAccessibilityIsReduceMotionEnabled()&&![self.artworkImageView.layer animationForKey:@"ytmuLyricsDrift"]){
@@ -162,27 +186,39 @@ if(self.landscapeInfoPanel)self.landscapeInfoPanel.backgroundColor=UIColor.clear
         // saturated cover while the times stayed grey. The knob keeps its
         // song-glass ring.
         if (self.landscapeProgressTrack) {
-            self.landscapeProgressTrack.layer.cornerRadius =
-                CGRectGetHeight(self.landscapeProgressTrack.bounds) * 0.5;
-            self.landscapeProgressTrack.layer.cornerCurve = kCACornerCurveContinuous;
+            CGFloat r = CGRectGetHeight(self.landscapeProgressTrack.bounds) * 0.5;
+            if (fabs(self.landscapeProgressTrack.layer.cornerRadius - r) > 0.5)
+                self.landscapeProgressTrack.layer.cornerRadius = r;
+            if (self.landscapeProgressTrack.layer.cornerCurve != kCACornerCurveContinuous)
+                self.landscapeProgressTrack.layer.cornerCurve = kCACornerCurveContinuous;
         }
         if (self.landscapeProgressFill) {
-            self.landscapeProgressFill.layer.cornerRadius =
-                CGRectGetHeight(self.landscapeProgressFill.bounds) * 0.5;
-            self.landscapeProgressFill.layer.cornerCurve = kCACornerCurveContinuous;
+            CGFloat r = CGRectGetHeight(self.landscapeProgressFill.bounds) * 0.5;
+            if (fabs(self.landscapeProgressFill.layer.cornerRadius - r) > 0.5)
+                self.landscapeProgressFill.layer.cornerRadius = r;
+            if (self.landscapeProgressFill.layer.cornerCurve != kCACornerCurveContinuous)
+                self.landscapeProgressFill.layer.cornerCurve = kCACornerCurveContinuous;
         }
         if (self.landscapeProgressKnob) {
-            self.landscapeProgressKnob.layer.cornerRadius =
-                CGRectGetHeight(self.landscapeProgressKnob.bounds) * 0.5;
-            self.landscapeProgressKnob.layer.borderWidth = 0.75;
-            self.landscapeProgressKnob.layer.borderColor = YTMUSongGlassBorder(0.6).CGColor;
+            CGFloat r = CGRectGetHeight(self.landscapeProgressKnob.bounds) * 0.5;
+            if (fabs(self.landscapeProgressKnob.layer.cornerRadius - r) > 0.5)
+                self.landscapeProgressKnob.layer.cornerRadius = r;
+            if (self.landscapeProgressKnob.layer.borderWidth != 0.75)
+                self.landscapeProgressKnob.layer.borderWidth = 0.75;
+            CGColorRef border = YTMUSongGlassBorder(0.6).CGColor;
+            if (!CGColorEqualToColor(self.landscapeProgressKnob.layer.borderColor, border))
+                self.landscapeProgressKnob.layer.borderColor = border;
         }
         // Thumbnail: glass edge + lift so it reads as a card on the
-        // backdrop, matching the snapshot that lands on it.
+        // backdrop, matching the real thumbView that lands on it.
         if (self.landscapeArtImageView && !CGRectIsEmpty(self.landscapeArtImageView.frame)) {
-            self.landscapeArtImageView.layer.borderWidth = 0.75;
-            self.landscapeArtImageView.layer.borderColor = YTMUSongGlassBorder(0.45).CGColor;
-            self.landscapeArtImageView.layer.cornerCurve = kCACornerCurveContinuous;
+            if (self.landscapeArtImageView.layer.borderWidth != 0.75)
+                self.landscapeArtImageView.layer.borderWidth = 0.75;
+            CGColorRef border = YTMUSongGlassBorder(0.45).CGColor;
+            if (!CGColorEqualToColor(self.landscapeArtImageView.layer.borderColor, border))
+                self.landscapeArtImageView.layer.borderColor = border;
+            if (self.landscapeArtImageView.layer.cornerCurve != kCACornerCurveContinuous)
+                self.landscapeArtImageView.layer.cornerCurve = kCACornerCurveContinuous;
         }
     }
 }

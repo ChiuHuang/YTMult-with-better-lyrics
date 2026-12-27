@@ -254,8 +254,8 @@ static UIColor *YTMULyricFill(UIView *refView) {
 // secondary and must read quieter than it (4pt track, 11pt thumb) -- the
 // stock MPVolumeView pill thumb was the loudest thing in the bottom stack.
 static const CGFloat kYTMUSeekTrackHeight = 5.0;
-static const CGFloat kYTMUSeekKnobSize = 9.0;
-static const CGFloat kYTMUVolumeThumbSize = 11.0;
+static const CGFloat kYTMUSeekKnobSize = 11.0;
+static const CGFloat kYTMUVolumeThumbSize = 10.0;
 static const CGFloat kYTMUVolumeTrackHeight = 4.0;
 enum {
     kYTMUMergedVolumeLowIconTag = 7110,
@@ -328,23 +328,40 @@ static UIImage *YTMUVolumeTrackImage(UIColor *fill, int slot) {
 static void YTMUStyleMergedVolumeSlider(UISlider *slider, UIView *refView) {
     if (!slider) return;
     UIColor *ink = YTMULyricInk(1.0, 1.0, refView);
-    slider.minimumTrackTintColor = [ink colorWithAlphaComponent:0.45];
-    slider.maximumTrackTintColor = [ink colorWithAlphaComponent:0.16];
-    slider.thumbTintColor = [ink colorWithAlphaComponent:0.9];
+    UIColor *minTint = [ink colorWithAlphaComponent:0.55];
+    UIColor *maxTint = [ink colorWithAlphaComponent:0.22];
+    UIColor *thumbTint = [ink colorWithAlphaComponent:0.95];
+    if (![slider.minimumTrackTintColor isEqual:minTint])
+        slider.minimumTrackTintColor = minTint;
+    if (![slider.maximumTrackTintColor isEqual:maxTint])
+        slider.maximumTrackTintColor = maxTint;
+    if (![slider.thumbTintColor isEqual:thumbTint])
+        slider.thumbTintColor = thumbTint;
     // Tint alone cannot shrink the stock pill thumb or thin the track; the
     // images can. If the system slider ever ignores them the tints above
     // still leave a functional, quieter control.
-    UIImage *thumb = YTMUVolumeThumbImage([ink colorWithAlphaComponent:0.9]);
+    UIImage *thumb = YTMUVolumeThumbImage(thumbTint);
     if (slider.currentThumbImage != thumb) {
         [slider setThumbImage:thumb forState:UIControlStateNormal];
         [slider setThumbImage:thumb forState:UIControlStateHighlighted];
     }
-    UIImage *minTrack = YTMUVolumeTrackImage([ink colorWithAlphaComponent:0.45], 0);
+    UIImage *minTrack = YTMUVolumeTrackImage(minTint, 0);
     if (slider.currentMinimumTrackImage != minTrack)
         [slider setMinimumTrackImage:minTrack forState:UIControlStateNormal];
-    UIImage *maxTrack = YTMUVolumeTrackImage([ink colorWithAlphaComponent:0.16], 1);
+    UIImage *maxTrack = YTMUVolumeTrackImage(maxTint, 1);
     if (slider.currentMaximumTrackImage != maxTrack)
         [slider setMaximumTrackImage:maxTrack forState:UIControlStateNormal];
+}
+
+// Layout passes must not dirty-mark views whose geometry did not move:
+// a same-value frame write can still re-enter layout on the host, and
+// the merged page lays out under a 120Hz tick. Every merged-layout
+// frame goes through here.
+static void YTMUSetFrameIfChanged(UIView *view, CGRect frame) {
+    if (view && !CGRectEqualToRect(view.frame, frame)) view.frame = frame;
+}
+static void YTMUSetHiddenIfChanged(UIView *view, BOOL hidden) {
+    if (view && view.hidden != hidden) view.hidden = hidden;
 }
 
 // Base wash + blur style, also keyed on background brightness (not the OS
@@ -535,7 +552,7 @@ static const NSTimeInterval YTMUWaveOscillationDuration = 1.25;  // variables.cs
 // fine. The floor now holds at .38 instead of collapsing to 0 -- distant lines
 // stay readable, and the active row still pops because it is the only
 // full-brightness ink.
-static const CGFloat YTMUDistanceLadder[6] = { 1.0, 0.94, 0.88, 0.80, 0.72, 0.64 };
+static const CGFloat YTMUDistanceLadder[6] = { 1.0, 0.95, 0.90, 0.85, 0.80, 0.75 };
 static const NSInteger YTMUDistanceLadderSteps = 5;
 // A wipe is only honest when the parts actually tile the line. Payloads in
 // the wild carry wordSynced rows whose parts are degenerate -- one part,
@@ -849,14 +866,37 @@ static CGFloat YTMUStylePopScale(void) {
     }
 }
 static CGFloat YTMUDistanceAlphaForStep(NSInteger step) {
-    static const CGFloat spotify[6] = {1.0, 0.92, 0.85, 0.78, 0.72, 0.66};
-    static const CGFloat apple[6]   = {1.0, 0.45, 0.38, 0.34, 0.32, 0.30};
+    // Floors raised (build 547 video): the ladder multiplies the ink
+    // alpha in configureCell, so the old tails compounded into
+    // near-invisible distant lines. Apple keeps the hard split its
+    // style is defined by, but its floor is readable now.
+    static const CGFloat spotify[6] = {1.0, 0.96, 0.92, 0.88, 0.84, 0.80};
+    static const CGFloat apple[6]   = {1.0, 0.62, 0.55, 0.50, 0.46, 0.42};
     const CGFloat *ladder = YTMUDistanceLadder;
     if (YTMULyricsStyleMode() == kYTMULyricsStyleVitrine) ladder = spotify;
     else if (YTMULyricsStyleMode() == kYTMULyricsStyleAppleMusic) ladder = apple;
     if (step < 0) step = 0;
     if (step > YTMUDistanceLadderSteps) step = YTMUDistanceLadderSteps;
     return ladder[step];
+}
+
+// Inactive ink per style. This alpha is multiplied by the distance
+// ladder (contentView.alpha), so it must start high: the old flat
+// 0.62 lyric / 0.52 translation compounded to ~0.40 / ~0.33 on a
+// distant row, which is the dim sheet in the device video.
+static CGFloat YTMUInactiveLyricAlpha(void) {
+    switch (YTMULyricsStyleMode()) {
+        case kYTMULyricsStyleVitrine: return 0.80;
+        case kYTMULyricsStyleAppleMusic: return 0.58;
+        default: return 0.74;
+    }
+}
+static CGFloat YTMUInactiveTransAlpha(void) {
+    switch (YTMULyricsStyleMode()) {
+        case kYTMULyricsStyleVitrine: return 0.70;
+        case kYTMULyricsStyleAppleMusic: return 0.52;
+        default: return 0.64;
+    }
 }
 
 // Pinyin / romanization, off unless asked for.
@@ -1041,7 +1081,7 @@ static BOOL YTMUTextReadsRightToLeft(NSString *text) {
         self.lyricLabel = [[UILabel alloc] init];
         self.lyricLabel.numberOfLines = 0;
         self.lyricLabel.font = [UIFont boldSystemFontOfSize:YTMULyricMainFontSize()];
-        self.lyricLabel.textColor = YTMULyricInk(0.62, 0.68, self.contentView);
+        self.lyricLabel.textColor = YTMULyricInk(YTMUInactiveLyricAlpha(), YTMUInactiveLyricAlpha(), self.contentView);
         self.lyricLabel.layer.shadowColor = YTMULyricShadow(self.contentView).CGColor;
         self.lyricLabel.layer.shadowOffset = CGSizeMake(0, 2);
         self.lyricLabel.layer.shadowRadius = 4.0;
@@ -1114,7 +1154,7 @@ static BOOL YTMUTextReadsRightToLeft(NSString *text) {
         self.transLabel = [[UILabel alloc] init];
         self.transLabel.numberOfLines = 0;
         self.transLabel.font = [UIFont systemFontOfSize:YTMULyricTransFontSize() weight:UIFontWeightMedium];
-        self.transLabel.textColor = YTMULyricInk(0.52, 0.58, self.contentView);
+        self.transLabel.textColor = YTMULyricInk(YTMUInactiveTransAlpha(), YTMUInactiveTransAlpha(), self.contentView);
         self.transLabel.layer.shadowColor = YTMULyricShadow(self.contentView).CGColor;
         self.transLabel.layer.shadowOffset = CGSizeMake(0, 1);
         self.transLabel.layer.shadowRadius = 2.0;
@@ -2709,7 +2749,7 @@ static void YTMUApplyWordColorsToCell(YTMULyricsCell *cell, NSDictionary *lyric,
         // mismatches this replaces (kern, alignment).
         cell.lyricLabel.attributedText = [[NSAttributedString alloc]
             initWithString:display
-                attributes:YTMULyricTextAttributes(font, align, YTMULyricInk(0.68, 0.68, refView))];
+                attributes:YTMULyricTextAttributes(font, align, YTMULyricInk(0.80, 0.80, refView))];
 
         NSShadow *sh = [[NSShadow alloc] init];
         sh.shadowColor = YTMULyricShadow(refView);
@@ -3071,7 +3111,7 @@ static void YTMUConfigureLyricCell(YTMULyricsCell *cell, NSArray *lyrics, NSInte
         cell.lyricLabel.layer.masksToBounds = NO;
         [cell clearWipe];
 
-        cell.transLabel.textColor = YTMULyricInk(0.72, 0.72, refView);
+        cell.transLabel.textColor = YTMULyricInk(0.80, 0.80, refView);
     } else if (isActive) {
         if (hasWords) {
             YTMUApplyWordColorsToCell(cell, lyric, index, currentTime, YES, refView);
@@ -3082,7 +3122,7 @@ static void YTMUConfigureLyricCell(YTMULyricsCell *cell, NSArray *lyrics, NSInte
             // line-synced song snapped rather than faded.
             cell.lyricLabel.attributedText = nil;
             cell.lyricLabel.text = displayText;
-            cell.lyricLabel.textColor = YTMULyricInk(0.62, 0.62, refView);
+            cell.lyricLabel.textColor = YTMULyricInk(YTMUInactiveLyricAlpha(), YTMUInactiveLyricAlpha(), refView);
             cell.wipeLabel.attributedText = nil;
             cell.wipeLabel.text = displayText;
             cell.wipeLabel.textColor = YTMULGLyricAccent(YTMUBgIsLight(refView));
@@ -3096,11 +3136,11 @@ static void YTMUConfigureLyricCell(YTMULyricsCell *cell, NSArray *lyrics, NSInte
         cell.lyricLabel.layer.shadowOpacity = 0.75;
         cell.lyricLabel.layer.masksToBounds = NO;
 
-        cell.transLabel.textColor = YTMULyricInk(0.85, 0.85, refView);
+        cell.transLabel.textColor = YTMULyricInk(0.94, 0.94, refView);
     } else {
         cell.lyricLabel.attributedText = nil;
         cell.lyricLabel.text = displayText;
-        cell.lyricLabel.textColor = YTMULyricInk(0.62, 0.62, refView);
+        cell.lyricLabel.textColor = YTMULyricInk(YTMUInactiveLyricAlpha(), YTMUInactiveLyricAlpha(), refView);
         cell.lyricLabel.layer.shadowOpacity = 0.32;
 
         // Leaving the active set FADES the highlight down instead of blanking
@@ -3116,7 +3156,7 @@ static void YTMUConfigureLyricCell(YTMULyricsCell *cell, NSArray *lyrics, NSInte
             [cell clearWipe];
         }
 
-        cell.transLabel.textColor = YTMULyricInk(0.52, 0.52, refView);
+        cell.transLabel.textColor = YTMULyricInk(YTMUInactiveTransAlpha(), YTMUInactiveTransAlpha(), refView);
     }
 
     NSString *translated = lyric[@"translated"];
@@ -3155,7 +3195,7 @@ static void YTMUUpdateProgressViews(UIView *track, UIView *fill, UIView *knob,
     progress = MIN(1., MAX(0., progress));
     CGFloat trackW = track.bounds.size.width;
     CGFloat fillW = floor(trackW * progress);
-    fill.frame = CGRectMake(0, 0, fillW, kYTMUSeekTrackHeight);
+    YTMUSetFrameIfChanged(fill, CGRectMake(0, 0, fillW, CGRectGetHeight(track.bounds)));
     if (elapsed) {
         NSString *et = YTMUFormatTime(curTime);
         if (![elapsed.text isEqualToString:et]) elapsed.text = et;
@@ -3166,73 +3206,107 @@ static void YTMUUpdateProgressViews(UIView *track, UIView *fill, UIView *knob,
     }
     if (knob) {
         CGFloat knobS = kYTMUSeekKnobSize;
-        CGFloat knobX = MIN(MAX(fillW - knobS / 2.0, 0), MAX(0., trackW - knobS));
-        knob.frame = CGRectMake(track.frame.origin.x + knobX,
-                                track.frame.origin.y + (kYTMUSeekTrackHeight - knobS) / 2.0,
-                                knobS, knobS);
+        // Centre the knob ON the fill end. Clamping its left edge
+        // inside the track parked the centre half a knob right of
+        // the fill at 0%, which read as a detached dot floating
+        // above the elapsed label (build 547 video).
+        CGFloat knobX = MIN(MAX(fillW - knobS / 2.0, -knobS / 2.0),
+                            MAX(-knobS / 2.0, trackW - knobS / 2.0));
+        YTMUSetFrameIfChanged(knob, CGRectMake(
+            track.frame.origin.x + knobX,
+            track.frame.origin.y + (CGRectGetHeight(track.bounds) - knobS) / 2.0,
+            knobS, knobS));
     }
 }
 static void YTMUApplySeekColors(UIView *track, UIView *fill, UIView *knob,
                                 UILabel *elapsed, UILabel *total, UIView *refView) {
-    UIColor *accent = YTMUChromeAccent(0.45, refView);
-    if (track) track.backgroundColor = YTMULyricInk(0.22, 0.2, refView);
-    if (fill) fill.backgroundColor = accent;
-    if (knob) knob.backgroundColor = accent;
-    if (elapsed) elapsed.textColor = YTMUChromeAccent(0.72, refView);
-    if (total) total.textColor = YTMULyricInk(0.75, 0.7, refView);
+    // White ink like the player page. The old 0.22-alpha track was
+    // invisible on the grey backdrop, leaving the accent knob as a
+    // hollow ring detached from any track; the elapsed time took
+    // the same grey accent and vanished with it.
+    UIColor *accent = YTMUChromeAccent(0.30, refView);
+    if (track && ![track.backgroundColor isEqual:YTMULyricInk(0.38, 0.30, refView)])
+        track.backgroundColor = YTMULyricInk(0.38, 0.30, refView);
+    if (fill && ![fill.backgroundColor isEqual:accent])
+        fill.backgroundColor = accent;
+    if (knob && ![knob.backgroundColor isEqual:YTMULyricInk(1.0, 1.0, refView)])
+        knob.backgroundColor = YTMULyricInk(1.0, 1.0, refView);
+    if (elapsed && ![elapsed.textColor isEqual:YTMULyricInk(0.96, 0.96, refView)])
+        elapsed.textColor = YTMULyricInk(0.96, 0.96, refView);
+    if (total && ![total.textColor isEqual:YTMULyricInk(0.74, 0.74, refView)])
+        total.textColor = YTMULyricInk(0.74, 0.74, refView);
 }
 
+// Cached transport glyphs. These setters run from refresh/tick paths;
+// rebuilding an SF Symbol image and re-setting it every call is a
+// dirty-marking mutation even when nothing changed, so the images are
+// built once and only swapped when the button does not already carry
+// the exact cached image.
+static UIImage *YTMUTransportGlyph(NSString *name, CGFloat pointSize) {
+    static NSMutableDictionary *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+    NSString *key = [NSString stringWithFormat:@"%@|%.0f", name, pointSize];
+    UIImage *img = cache[key];
+    if (!img) {
+      if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration
+            configurationWithPointSize:pointSize
+                               weight:UIImageSymbolWeightSemibold];
+        img = [[UIImage systemImageNamed:name] imageWithConfiguration:cfg];
+        if (img) cache[key] = img;
+      }
+    }
+    return img;
+}
+static void YTMUSetButtonGlyph(UIButton *button, UIImage *img,
+                               NSString *fallbackTitle, UIColor *ink) {
+    if (!button) return;
+    if (img) {
+        if (button.currentImage != img)
+            [button setImage:img forState:UIControlStateNormal];
+        if (button.currentTitle.length)
+            [button setTitle:@"" forState:UIControlStateNormal];
+    } else {
+        if (button.currentImage)
+            [button setImage:nil forState:UIControlStateNormal];
+        if (![button.currentTitle isEqualToString:fallbackTitle])
+            [button setTitle:fallbackTitle forState:UIControlStateNormal];
+        if (![[button titleColorForState:UIControlStateNormal] isEqual:ink])
+            [button setTitleColor:ink forState:UIControlStateNormal];
+    }
+}
 static void YTMUSetPlayButtonPlaying(UIButton *button, BOOL playing, UIView *refView) {
     // Bare glyph, no filled circle (reference player: play is a plain
-    // glyph over the field). Ink keyed on background brightness (not
-    // the OS theme): dark bg -> white glyph, light bg -> black glyph.
+    // glyph over the field). Full white ink on the dark backdrop,
+    // like the player page -- the merged capsule glyphs read grey
+    // because prev/next never got a tint here and play inherited a
+    // dimmed one from the chrome fade.
     BOOL light = YTMUBgIsLight(refView);
-    button.backgroundColor = [UIColor clearColor];
-    button.tintColor = (light ? [UIColor blackColor] : [UIColor whiteColor]);
-    if (@available(iOS 13.0, *)) {
-        UIImageSymbolConfiguration *pcfg = [UIImageSymbolConfiguration configurationWithPointSize:32 weight:UIImageSymbolWeightSemibold];
-        UIImage *img = [[UIImage systemImageNamed:playing ? @"pause.fill" : @"play.fill"] imageWithConfiguration:pcfg];
-        if (img) {
-            [button setImage:img forState:UIControlStateNormal];
-            [button setTitle:@"" forState:UIControlStateNormal];
-            return;
-        }
-    }
-    [button setImage:nil forState:UIControlStateNormal];
-    [button setTitle:playing ? @"pause" : @"play" forState:UIControlStateNormal];
-    [button setTitleColor:button.tintColor forState:UIControlStateNormal];
+    UIColor *ink = light ? [UIColor blackColor] : [UIColor whiteColor];
+    if (button.backgroundColor != [UIColor clearColor])
+        button.backgroundColor = [UIColor clearColor];
+    if (![button.tintColor isEqual:ink]) button.tintColor = ink;
+    UIImage *img = YTMUTransportGlyph(playing ? @"pause.fill" : @"play.fill", 32);
+    YTMUSetButtonGlyph(button, img, playing ? @"pause" : @"play", ink);
 }
 static void YTMUSetTransportIcons(UIButton *prevButton, UIButton *nextButton, UIButton *playButton, BOOL playing, UIView *refView) {
-    if (@available(iOS 13.0, *)) {
-        // backward.end / forward.end are the prev/next-TRACK glyphs (bar +
-        // triangle); plain backward/forward.fill are the double-triangle
-        // rewind/fast-forward pair and read as seek, not skip. Fall back to
-        // them only where the .end symbols do not exist.
-        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:26 weight:UIImageSymbolWeightSemibold];
-        UIImage *prev = [[UIImage systemImageNamed:@"backward.end.fill"] imageWithConfiguration:cfg]
-            ?: [[UIImage systemImageNamed:@"backward.fill"] imageWithConfiguration:cfg];
-        UIImage *next = [[UIImage systemImageNamed:@"forward.end.fill"] imageWithConfiguration:cfg]
-            ?: [[UIImage systemImageNamed:@"forward.fill"] imageWithConfiguration:cfg];
-        if (prev) {
-            [prevButton setImage:prev forState:UIControlStateNormal];
-            [prevButton setTitle:@"" forState:UIControlStateNormal];
-        } else {
-            [prevButton setTitle:@"prev" forState:UIControlStateNormal];
-            [prevButton setTitleColor:YTMULyricInk(0.9, 0.9, refView) forState:UIControlStateNormal];
-        }
-        if (next) {
-            [nextButton setImage:next forState:UIControlStateNormal];
-            [nextButton setTitle:@"" forState:UIControlStateNormal];
-        } else {
-            [nextButton setTitle:@"next" forState:UIControlStateNormal];
-            [nextButton setTitleColor:YTMULyricInk(0.9, 0.9, refView) forState:UIControlStateNormal];
-        }
-    } else {
-        [prevButton setTitle:@"prev" forState:UIControlStateNormal];
-        [prevButton setTitleColor:YTMULyricInk(0.9, 0.9, refView) forState:UIControlStateNormal];
-        [nextButton setTitle:@"next" forState:UIControlStateNormal];
-        [nextButton setTitleColor:YTMULyricInk(0.9, 0.9, refView) forState:UIControlStateNormal];
+    // backward.end / forward.end are the prev/next-TRACK glyphs (bar +
+    // triangle); plain backward/forward.fill are the double-triangle
+    // rewind/fast-forward pair and read as seek, not skip.
+    BOOL light = YTMUBgIsLight(refView);
+    UIColor *ink = light ? [UIColor blackColor] : [UIColor whiteColor];
+    UIImage *prev = YTMUTransportGlyph(@"backward.end.fill", 26)
+        ?: YTMUTransportGlyph(@"backward.fill", 26);
+    UIImage *next = YTMUTransportGlyph(@"forward.end.fill", 26)
+        ?: YTMUTransportGlyph(@"forward.fill", 26);
+    for (UIButton *b in @[prevButton, nextButton]) {
+        if (b && ![b.tintColor isEqual:ink]) b.tintColor = ink;
+        if (b && b.backgroundColor != [UIColor clearColor])
+            b.backgroundColor = [UIColor clearColor];
     }
+    YTMUSetButtonGlyph(prevButton, prev, @"prev", ink);
+    YTMUSetButtonGlyph(nextButton, next, @"next", ink);
     YTMUSetPlayButtonPlaying(playButton, playing, refView);
 }
 static void YTMUTransportPrev(void) {
@@ -3370,72 +3444,155 @@ static void YTMUMergedSingCycleMode(void) {
 }
 static void YTMURefreshMergedSingButton(UIButton *button, UIView *refView) {
     if (!button) return;
-    UIColor *off = [YTMULyricInk(0.9, 0.9, refView) colorWithAlphaComponent:0.55];
+    UIColor *off = YTMULyricInk(0.92, 0.92, refView);
     YTMUVocalSeparationMode mode = [YTMUVocalSeparationManager sharedInstance].selectedMode;
     BOOL instrumental = mode == YTMUVocalSeparationModeBackgroundOnly;
     BOOL vocals = mode == YTMUVocalSeparationModeVocalOnly;
     BOOL stem = instrumental || vocals;
     UIColor *accent = YTMUChromeAccent(0.45, refView);
-    button.tintColor = stem ? accent : off;
-    button.backgroundColor = stem
-        ? [accent colorWithAlphaComponent:0.16]
-        : [UIColor clearColor];
-    button.accessibilityLabel = instrumental
-        ? @"Sing: Instrumental"
-        : vocals ? @"Sing: Vocals" : @"Sing: Normal";
+    UIColor *tint = stem ? accent : off;
+    if (![button.tintColor isEqual:tint]) button.tintColor = tint;
+    UIColor *bg = stem ? [accent colorWithAlphaComponent:0.18]
+                       : [UIColor clearColor];
+    if (![button.backgroundColor isEqual:bg]) button.backgroundColor = bg;
+    NSString *a11y = instrumental ? @"Sing: Instrumental"
+                   : vocals ? @"Sing: Vocals" : @"Sing: Normal";
+    if (![button.accessibilityLabel isEqualToString:a11y])
+        button.accessibilityLabel = a11y;
     UILabel *badge = [button viewWithTag:kYTMUMergedSingBadgeTag];
     if (badge) {
-        badge.hidden = !stem;
-        badge.text = instrumental ? @"伴奏" : vocals ? @"人聲" : nil;
+        YTMUSetHiddenIfChanged(badge, !stem);
+        NSString *badgeText = instrumental ? @"伴奏" : vocals ? @"人聲" : nil;
         if (stem && YTMUSingServerModeEnabled()
             && !YTMUSingServerStemsCached(g_currentVideoID)) {
             // Not ready yet: the badge says why instead of pretending
             // the stem is playing. Ready/cached keeps 伴奏/人聲.
             NSString *state = YTMUSingServerState();
             if ([state hasPrefix:@"uploading:"])
-                badge.text = [NSString stringWithFormat:@"上傳%@%%", [state substringFromIndex:10]];
+                badgeText = [NSString stringWithFormat:@"上傳%@%%", [state substringFromIndex:10]];
             else if ([state hasPrefix:@"processing:"])
-                badge.text = [NSString stringWithFormat:@"處理%@%%", [state substringFromIndex:11]];
-            else if ([state isEqualToString:@"queued"]) badge.text = @"排隊中";
-            else if ([state isEqualToString:@"downloading"]) badge.text = @"下載中";
-            else if ([state isEqualToString:@"failed"]) badge.text = @"失敗";
-            else if ([state isEqualToString:@"timeout"]) badge.text = @"逾時";
-            else if ([state isEqualToString:@"disabled"]) badge.text = @"已關閉";
-            else if ([state isEqualToString:@"need_pairing"]) badge.text = @"未配對";
-            else if ([state isEqualToString:@"need_song"]) badge.text = @"需下載";
-            else if (![state isEqualToString:@"ready"]) badge.text = @"準備中";
+                badgeText = [NSString stringWithFormat:@"處理%@%%", [state substringFromIndex:11]];
+            else if ([state isEqualToString:@"queued"]) badgeText = @"排隊中";
+            else if ([state isEqualToString:@"downloading"]) badgeText = @"下載中";
+            else if ([state isEqualToString:@"failed"]) badgeText = @"失敗";
+            else if ([state isEqualToString:@"timeout"]) badgeText = @"逾時";
+            else if ([state isEqualToString:@"disabled"]) badgeText = @"已關閉";
+            else if ([state isEqualToString:@"need_pairing"]) badgeText = @"未配對";
+            else if ([state isEqualToString:@"need_song"]) badgeText = @"需下載";
+            else if (![state isEqualToString:@"ready"]) badgeText = @"準備中";
             button.accessibilityLabel = [NSString stringWithFormat:@"Sing: %@ (%@)",
                 instrumental ? @"Instrumental" : @"Vocals", state];
         }
-        badge.textColor = accent;
-        [button bringSubviewToFront:badge];
+        if (![badge.text isEqualToString:badgeText]) badge.text = badgeText;
+        if (![badge.textColor isEqual:accent]) badge.textColor = accent;
+        if (button.subviews.lastObject != badge)
+            [button bringSubviewToFront:badge];
     }
-    button.imageEdgeInsets = stem
-        ? UIEdgeInsetsMake(-9, 0, 9, 0) : UIEdgeInsetsZero;
-    UIImage *img = nil;
-    if (@available(iOS 13.0, *)) {
-        UIImageSymbolConfiguration *cfg =
-            [UIImageSymbolConfiguration configurationWithPointSize:17
-                                                            weight:UIImageSymbolWeightSemibold];
-        NSString *name = instrumental ? @"mic.slash.fill"
-                       : vocals ? @"mic.fill" : @"mic";
-        img = [[UIImage systemImageNamed:name] imageWithConfiguration:cfg];
-        if (!img && instrumental)
-            img = [[UIImage systemImageNamed:@"mic.slash"] imageWithConfiguration:cfg];
-        if (!img)
-            img = [[UIImage systemImageNamed:@"mic"] imageWithConfiguration:cfg];
-    }
-    if (img) {
-        [button setImage:img forState:UIControlStateNormal];
-        [button setTitle:@"" forState:UIControlStateNormal];
-    } else {
-        [button setImage:nil forState:UIControlStateNormal];
-        [button setTitle:stem ? badge.text : @"Sing"
-               forState:UIControlStateNormal];
-        [button setTitleColor:stem ? accent : off
-                    forState:UIControlStateNormal];
+    UIEdgeInsets insets = stem ? UIEdgeInsetsMake(-9, 0, 9, 0)
+                               : UIEdgeInsetsZero;
+    if (!UIEdgeInsetsEqualToEdgeInsets(button.imageEdgeInsets, insets))
+        button.imageEdgeInsets = insets;
+    NSString *name = instrumental ? @"mic.slash.fill"
+                   : vocals ? @"mic.fill" : @"mic";
+    UIImage *img = YTMUTransportGlyph(name, 20)
+        ?: (instrumental ? YTMUTransportGlyph(@"mic.slash", 20) : nil)
+        ?: YTMUTransportGlyph(@"mic", 20);
+    YTMUSetButtonGlyph(button, img,
+                       stem ? (badge.text ?: @"Sing") : @"Sing",
+                       stem ? accent : off);
+}
+
+
+// ---- Sing mode menu restyle (player page) ----
+// The menu itself lives in VocalSeparation.x (YTMUVocalSeparationBar,
+// Debug-gated): a solid lime-green selected pill (0.66,0.90,0.20)
+// whose panel is anchored at the title row and grows down over the
+// seek bar and total-time label (build 547 video). That file is
+// outside this change's scope, so the bar is restyled from here:
+// song-glass selected pill with white ink, and the expanded panel
+// shifted up clear of the seek row. Restyle runs after the bar's own
+// refreshSelection/layout, is value-changed-only, and never touches
+// the mode logic or the Debug gate.
+@interface YTMUVocalSeparationBar : UIView
+@property (nonatomic, assign, getter=isExpanded) BOOL expanded;
+- (void)layoutForPlayerSize:(CGSize)size;
+- (void)refreshSelection;
+@end
+static void YTMURestyleSingMenu(UIView *bar) {
+    if (!bar || !YTMUSingUnlocked()) return;
+    UIColor *accent = YTMUChromeAccent(0.30, bar);
+    UIColor *selectedFill = YTMUSongGlassFill(0.42);
+    UIColor *ink = YTMULyricInk(0.96, 0.96, bar);
+    UIColor *dimInk = YTMULyricInk(0.82, 0.82, bar);
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:bar];
+    while (stack.count) {
+        UIView *u = stack.lastObject;
+        [stack removeLastObject];
+        [stack addObjectsFromArray:u.subviews];
+        if ([u isKindOfClass:[UIVisualEffectView class]]) {
+            // Panel: keep its blur, song-glass edge instead of the
+            // flat white hairline.
+            UIColor *border = YTMUSongGlassBorder(0.42);
+            if (u.layer.borderWidth != 0.75) u.layer.borderWidth = 0.75;
+            if (!CGColorEqualToColor(u.layer.borderColor, border.CGColor))
+                u.layer.borderColor = border.CGColor;
+            continue;
+        }
+        if (![u isKindOfClass:[UIButton class]]) continue;
+        UIButton *button = (UIButton *)u;
+        NSString *title = button.currentTitle;
+        BOOL isMode = [title isEqualToString:@"Vocals only"] ||
+                      [title isEqualToString:@"Normal"] ||
+                      [title isEqualToString:@"Background only"];
+        if (!isMode) {
+            if (![button.tintColor isEqual:dimInk])
+                button.tintColor = dimInk;
+            continue;
+        }
+        // Selected = the bar painted a solid fill behind it (the
+        // lime pill). Our own fill is translucent glass, so a
+        // near-opaque background is the selection signal each time
+        // refreshSelection repaints.
+        CGFloat bgAlpha = button.backgroundColor
+            ? CGColorGetAlpha(button.backgroundColor.CGColor) : 0;
+        BOOL selected = bgAlpha > 0.85;
+        UIColor *fill = selected ? selectedFill : [UIColor clearColor];
+        if (![button.backgroundColor isEqual:fill])
+            button.backgroundColor = fill;
+        UIColor *titleInk = selected ? ink : dimInk;
+        if (![[button titleColorForState:UIControlStateNormal] isEqual:titleInk])
+            [button setTitleColor:titleInk forState:UIControlStateNormal];
+        CGFloat borderW = selected ? 0.75 : 0.0;
+        if (button.layer.borderWidth != borderW)
+            button.layer.borderWidth = borderW;
+        if (selected &&
+            !CGColorEqualToColor(button.layer.borderColor, accent.CGColor))
+            button.layer.borderColor = accent.CGColor;
+        if (button.layer.cornerRadius != 13)
+            button.layer.cornerRadius = 13;
     }
 }
+%hook YTMUVocalSeparationBar
+- (void)refreshSelection {
+    %orig;
+    YTMURestyleSingMenu(self);
+}
+- (void)layoutForPlayerSize:(CGSize)size {
+    %orig;
+    YTMURestyleSingMenu(self);
+    // Expanded panel grows down from the title row, straight over
+    // the seek bar / total time. Shift the whole bar up so the
+    // panel's bottom clears the seek row; the collapsed mic handle
+    // stays at the title row. layoutForPlayerSize resets the frame
+    // to y=0 on every pass, so the shift is applied once per pass
+    // from that known origin, never accumulated.
+    if (self.isExpanded && fabs(self.frame.origin.y) < 0.5) {
+        CGRect f = self.frame;
+        f.origin.y -= 92.0;
+        self.frame = f;
+    }
+}
+%end
 
 static NSString *YTMUCleanVideoTitle(NSString *raw) {
     if (!raw.length) return nil;
@@ -3637,14 +3794,18 @@ static char s_ytmuClosedByRotationKey;
 
 // Same-page morph state. The merged page is ONE surface with two
 // layout states: YTMUMergedLyricsView, a plain UIView added directly
-// to the watch host view -- no child view controller, no modal. The
-// only open/close animation is the shared-element morph below (cover
-// + title + artist, backdrop crossfade, anchored chrome, exact
-// reverse on close); reduce motion is instant. State lives in an
-// associated object on the surface view itself.
-// Hide the native overlay + footer row under the merged page. Original
-// hidden/alpha are recorded once and restored verbatim, so a view YT had
-// already hidden stays hidden and one it was animating keeps its alpha.
+// to the watch host view -- no child view controller, no modal.
+// Chiu, verbatim: 「背景的部分 而且部件沒有動 只有創一個新的做動畫 要修」
+// -- the morph animates the REAL components in place (the merged
+// view's own thumb/title/artist/backdrop/chrome/table subviews, and
+// the native host chrome's alpha), never a newly created snapshot or
+// clone layer animated while the originals sit still or hide. The
+// only native views hidden outright are cover/title/artist, and only
+// at the swap frames where the merged view's real thumb/title/artist
+// already sit exactly on their frames; everything else (native
+// overlay/controls/footer, merged backdrop tint/blur) animates
+// continuously on one ~0.38s timeline. Reduce motion is instant.
+// State lives in an associated object on the surface view itself.
 static char s_ytmuMorphKey;
 static NSMutableDictionary *YTMUMorphState(id surface, BOOL create) {
     NSMutableDictionary *state = objc_getAssociatedObject(surface, &s_ytmuMorphKey);
@@ -3654,51 +3815,123 @@ static NSMutableDictionary *YTMUMorphState(id surface, BOOL create) {
     }
     return state;
 }
-static void YTMUHideHostChromeForLyrics(UIView *surface, UIView *host) {
+static void YTMURecordHostChromeForLyrics(UIView *surface, UIView *host) {
     if (!surface || !host) return;
     NSMutableDictionary *state = YTMUMorphState(surface, YES);
     if (state[@"hiddenChrome"]) return;
     NSSet *names = [NSSet setWithObjects:@"YTMVideoOverlayView",
                     @"YTDoubleTapToSeekView", @"YTMPlayerControlsView", nil];
-    NSMutableArray *hidden = [NSMutableArray array];
+    NSMutableArray *recorded = [NSMutableArray array];
     NSMutableArray *stack = [NSMutableArray arrayWithObject:host];
     NSInteger visits = 0;
     while (stack.count && visits++ < 6000) {
         UIView *u = stack.lastObject; [stack removeLastObject];
         if (u == surface) continue;              // never descend into our page
-        if (u.tag == 8911 || u.tag == 8913 || u.tag == 8914) continue;  // morph snapshots
         if ([names containsObject:NSStringFromClass(u.class)] || u.tag == 7360) {
-            [hidden addObject:@{@"view": u, @"hidden": @(u.hidden), @"alpha": @(u.alpha)}];
-            u.hidden = YES;
+            [recorded addObject:@{@"view": u, @"hidden": @(u.hidden),
+                                   @"alpha": @(u.alpha)}];
             continue;                            // children go with the parent
         }
         [stack addObjectsFromArray:u.subviews];
     }
-    state[@"hiddenChrome"] = hidden;
-    sendDebugLog([NSString stringWithFormat:@"[MUSIC] lyrics transition: hid %lu host chrome views",
-                  (unsigned long)hidden.count]);
+    state[@"hiddenChrome"] = recorded;
+    sendDebugLog([NSString stringWithFormat:@"[MUSIC] lyrics transition: recorded %lu host chrome views",
+                  (unsigned long)recorded.count]);
+}
+// Drive the recorded native chrome to a fraction of its recorded
+// alpha. Called inside the morph animation block (open: 1 -> 0,
+// close: 0 -> 1) so the real native transport/footer fade in place
+// on the same timeline as the merged chrome, instead of vanishing
+// in the first frame and reappearing in the last.
+static void YTMUSetHostChromeAlphaFraction(id surface, CGFloat fraction) {
+    NSMutableDictionary *state = YTMUMorphState(surface, NO);
+    for (NSDictionary *entry in state[@"hiddenChrome"]) {
+        UIView *u = entry[@"view"];
+        if ([entry[@"hidden"] boolValue]) continue;
+        u.alpha = [entry[@"alpha"] doubleValue] * fraction;
+    }
+}
+// Open landing: native chrome is fully faded; now hide it outright
+// so the player layout cannot resurrect the footer (tag 7360) over
+// the merged page between morphs. The tick re-asserts this.
+static void YTMUFinishHideHostChromeForLyrics(id surface) {
+    NSMutableDictionary *state = YTMUMorphState(surface, NO);
+    for (NSDictionary *entry in state[@"hiddenChrome"]) {
+        UIView *u = entry[@"view"];
+        u.alpha = 0;
+        u.hidden = YES;
+    }
+}
+// Close start: unhide native chrome at alpha 0 so the timeline can
+// fade the real views back in; detach restores them verbatim.
+static void YTMUBeginShowHostChromeForLyrics(id surface) {
+    NSMutableDictionary *state = YTMUMorphState(surface, NO);
+    for (NSDictionary *entry in state[@"hiddenChrome"]) {
+        UIView *u = entry[@"view"];
+        if ([entry[@"hidden"] boolValue]) continue;
+        // Alpha is left as presented: 0 from the open landing, or
+        // the captured mid-fade value on a rapid close. The timeline
+        // animates it to the recorded value from there.
+        u.hidden = NO;
+    }
 }
 static void YTMURestoreHostChromeForLyrics(id surface) {
     NSMutableDictionary *state = YTMUMorphState(surface, NO);
     NSArray *hidden = state[@"hiddenChrome"];
     for (NSDictionary *entry in hidden) {
         UIView *u = entry[@"view"];
+        [u.layer removeAllAnimations];
         u.hidden = [entry[@"hidden"] boolValue];
         u.alpha = [entry[@"alpha"] doubleValue];
     }
     [state removeObjectForKey:@"hiddenChrome"];
 }
+// Rapid open/close: freeze every animated subview at its PRESENTED
+// value and drop the in-flight animations, so the reverse morph
+// starts from what is on screen -- no jump to the model value, no
+// leftover animation completing into the other state.
+static void YTMUCapturePresentationState(UIView *view) {
+    if (!view) return;
+    CALayer *presentation = view.layer.presentationLayer;
+    if (presentation && view.layer.animationKeys.count) {
+        CGFloat alpha = presentation.opacity;
+        CGRect bounds = presentation.bounds;
+        CGPoint center = presentation.position;
+        CGAffineTransform transform =
+            CATransform3DGetAffineTransform(presentation.transform);
+        [view.layer removeAllAnimations];
+        view.alpha = alpha;
+        view.bounds = bounds;
+        view.center = center;
+        view.transform = transform;
+    }
+    for (UIView *sub in view.subviews)
+        YTMUCapturePresentationState(sub);
+}
+static void YTMUCaptureHostChromeAlpha(id surface) {
+    NSMutableDictionary *state = YTMUMorphState(surface, NO);
+    for (NSDictionary *entry in state[@"hiddenChrome"]) {
+        UIView *u = entry[@"view"];
+        CALayer *presentation = u.layer.presentationLayer;
+        if (presentation && u.layer.animationKeys.count) {
+            CGFloat alpha = presentation.opacity;
+            [u.layer removeAllAnimations];
+            u.alpha = alpha;
+        }
+    }
+}
 
-// ---- Same-page morph helpers (build 547) ----
-// The lyrics page is the player page transformed, not a page swapped in:
-// cover + title + artist are shared elements that fly between their
-// native player frames and the merged header frames, the backdrop
-// crossfades over the player's own backdrop, the bottom chrome
-// crossfades in place, and the lyrics table only arrives as the cover
-// nears its landing. Closing runs the exact reverse. The native views
-// the snapshots stand in for (cover, title, artist) are hidden for the
-// whole morph and restored in the same frame the snapshots land, so
-// the native title can never ghost through before the cover arrives.
+// ---- Same-page morph helpers ----
+// The lyrics page is the player page transformed, not a page swapped
+// in, and not a clone animated over still originals: the merged
+// view's real thumbView/titleLabel/artistLabel start exactly on the
+// native cover/title/artist frames (the native three hide in that
+// same swap frame) and travel to the header frames; the real
+// backdrop stack (artwork/blur/overlay/tint) ramps its alpha over
+// the player's own backdrop, which stays in place underneath; the
+// real chrome subviews translate/fade in as the real native chrome
+// fades out. Closing runs the exact reverse and the native three
+// are restored in the landing frame.
 static BOOL YTMUIsMetadataJunkText(NSString *txt);
 static char s_ytmuThumbSourceKey;
 
@@ -3711,8 +3944,8 @@ static UIImage *YTMUSquareArtImage(UIImage *img) {
     if (!img) return nil;
     // Bake orientation in first: img.size is oriented, img.CGImage is
     // not, and mixing the two spaces crops the wrong rect and then
-    // re-rotates it. The result is always orientation-Up, so the morph
-    // snapshot and the thumbnail render identically from frame one.
+    // re-rotates it. The result is always orientation-Up, so the
+    // travelling thumbView renders identically from frame one.
     if (img.imageOrientation != UIImageOrientationUp) {
         UIGraphicsBeginImageContextWithOptions(img.size, NO, img.scale);
         [img drawInRect:CGRectMake(0, 0, img.size.width, img.size.height)];
@@ -3736,8 +3969,8 @@ static UIImage *YTMUSquareArtImage(UIImage *img) {
     CGImageRelease(cropped);
     return out ?: img;
 }
-// Thumbnail image, cropped once per source image (layout passes call
-// this constantly; the associated source pointer is the cache key).
+// Thumbnail image, cropped once per source image (the associated
+// source pointer is the cache key; never called from layout).
 static void YTMUSetThumbnailImage(UIImageView *thumb, UIImage *img) {
     if (!thumb || !img) return;
     if (objc_getAssociatedObject(thumb, &s_ytmuThumbSourceKey) == img &&
@@ -3756,16 +3989,9 @@ static NSArray<UIView *> *YTMUBackdropViews(UIView *artwork, UIView *blur,
     if (tint) [views addObject:tint];
     return views;
 }
-static void YTMURemoveMorphSnapshots(UIView *host) {
-    for (NSNumber *tag in @[@8911, @8913, @8914]) {
-        UIView *snap;
-        while ((snap = [host viewWithTag:tag.integerValue])) {
-            [snap removeFromSuperview];
-        }
-    }
-}
-// Hide the native views the snapshots replace; restored verbatim by
-// YTMURestoreNativeViewsForLyrics in the landing frame.
+// Hide the native cover/title/artist at the swap frame where the
+// merged view's real thumb/title/artist already occupy their exact
+// frames; restored verbatim in the close landing frame.
 static void YTMUHideNativeViewsForLyrics(id surface, NSArray<UIView *> *views) {
     if (!surface || !views.count) return;
     NSMutableDictionary *state = YTMUMorphState(surface, YES);
@@ -3803,7 +4029,7 @@ static void YTMUFindNativeTitleArtist(UIView *host, UIView *skip,
     NSInteger visits = 0;
     while (stack.count && visits++ < 6000) {
         UIView *u = stack.lastObject; [stack removeLastObject];
-        if (u == skip || u.tag == 8911 || u.tag == 8913 || u.tag == 8914) continue;
+        if (u == skip) continue;
         if ([u isKindOfClass:[UILabel class]] && !u.hidden && u.alpha > 0.05 &&
             ![u isKindOfClass:[UIButton class]]) {
             UILabel *lbl = (UILabel *)u;
@@ -3846,64 +4072,12 @@ static void YTMUFindNativeTitleArtist(UIView *host, UIView *skip,
         if (best) *outArtist = best[@"label"];
     }
 }
-// A header label snapshot that flies between the native frame and the
-// merged header frame, scaling its type with it. Anchored at the left
-// edge so the text's leading edge tracks the frame origin exactly.
-static UILabel *YTMUMakeHeaderSnapshot(UILabel *label, NSString *text,
-                                       CGRect finalFrame, CGRect startFrame,
-                                       CGFloat startScale, NSInteger tag,
-                                       UIView *host) {
-    if (!label || !text.length || CGRectIsEmpty(finalFrame) ||
-        CGRectIsEmpty(startFrame) || !host) return nil;
-    UILabel *snap = [[UILabel alloc] initWithFrame:CGRectZero];
-    snap.text = text;
-    snap.font = label.font;
-    snap.textColor = label.textColor;
-    snap.textAlignment = NSTextAlignmentLeft;
-    snap.numberOfLines = 1;
-    snap.lineBreakMode = NSLineBreakByTruncatingTail;
-    snap.userInteractionEnabled = NO;
-    snap.tag = tag;
-    snap.bounds = CGRectMake(0, 0, CGRectGetWidth(finalFrame),
-                             CGRectGetHeight(finalFrame));
-    snap.layer.anchorPoint = CGPointMake(0, 0.5);
-    snap.center = CGPointMake(CGRectGetMinX(startFrame),
-                              CGRectGetMidY(startFrame));
-    CGFloat scale = MIN(1.8, MAX(0.6, startScale));
-    snap.transform = CGAffineTransformMakeScale(scale, scale);
-    [host addSubview:snap];
-    return snap;
-}
-static void YTMUAnimateHeaderSnapshot(UILabel *snap, CGRect toFrame,
-                                      CGFloat toScale) {
-    if (!snap) return;
-    if (CGRectIsEmpty(toFrame)) {
-        // No native frame recorded: fade in place rather than fly to
-        // the origin.
-        [UIView animateWithDuration:.3 delay:0
-            options:UIViewAnimationOptionCurveEaseInOut |
-                    UIViewAnimationOptionAllowUserInteraction
-            animations:^{ snap.alpha = 0; } completion:nil];
-        return;
-    }
-    CGFloat scale = MIN(1.8, MAX(0.6, toScale));
-    [UIView animateWithDuration:.38 delay:0
-        options:UIViewAnimationOptionCurveEaseInOut |
-                UIViewAnimationOptionAllowUserInteraction |
-                UIViewAnimationOptionBeginFromCurrentState
-        animations:^{
-            snap.center = CGPointMake(CGRectGetMinX(toFrame),
-                                      CGRectGetMidY(toFrame));
-            snap.transform = CGAffineTransformMakeScale(scale, scale);
-        } completion:nil];
-}
-
 // ---- Merged portrait lyrics: a view, not a view controller ----
 // Chiu, verbatim: 「我就是新ui不想要Vc」. The merged page therefore
 // owns no controller at all: this UIView is added directly to the
 // watch host view, inside the player surface itself, and the open /
-// close morph is its own subviews moving between the player-state
-// frames (native cover + title + artist, snapshotted) and the
+// close morph is its own real subviews moving between the
+// player-state frames (native cover + title + artist) and the
 // lyrics-state frames (header thumbnail + title + artist, table,
 // anchored transport/progress/volume/bottom row). Closing runs the
 // exact reverse and removes the view. The legacy
@@ -4017,6 +4191,8 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
 @property (nonatomic, assign) BOOL streamFallbackUsed;
 @property (nonatomic, strong) NSArray *lastAppliedLyrics;
 @property (nonatomic, assign) BOOL closing;
+@property (nonatomic, assign) BOOL morphing;
+@property (nonatomic, strong) CAGradientLayer *tableFadeMask;
 @property (nonatomic, copy) void (^detachBlock)(void);
 @property (nonatomic, assign) BOOL opened;
 @property (nonatomic, assign) NSInteger tickCount;
@@ -4075,7 +4251,19 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     self.tableView.estimatedRowHeight = 85.0;
     self.tableView.contentInsetAdjustmentBehavior =
         UIScrollViewContentInsetAdjustmentNever;
-    self.tableView.contentInset = UIEdgeInsetsMake(40, 0, 350, 0);
+    self.tableView.contentInset = UIEdgeInsetsMake(32, 0, 350, 0);
+    // Bottom fade: the table frame ends above the utility pill, so
+    // the next line is clipped at that edge; fading the last 28pt
+    // keeps a half-cut translation from reading as text drawn under
+    // the pill. The mask is the table's own layer, framed in layout
+    // only when the table size actually changes.
+    self.tableFadeMask = [CAGradientLayer layer];
+    self.tableFadeMask.colors = @[
+        (id)[UIColor whiteColor].CGColor,
+        (id)[UIColor whiteColor].CGColor,
+        (id)[UIColor clearColor].CGColor];
+    self.tableFadeMask.locations = @[@0.0, @0.94, @1.0];
+    self.tableView.layer.mask = self.tableFadeMask;
     [self.tableView registerClass:[YTMULyricsCell class]
            forCellReuseIdentifier:@"YTMULyricsCell"];
     UITapGestureRecognizer *refocus = [[UITapGestureRecognizer alloc]
@@ -4108,22 +4296,34 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     self.thumbView.userInteractionEnabled = NO;
     [self addSubview:self.thumbView];
 
+    // Header type fits instead of truncating: 20/15pt with shrink-to-
+    // fit down to 65% keeps a long title readable in the width the
+    // like/close circles leave, where 22pt ellipsised after ~8 CJK
+    // glyphs. Anchor at the left edge so the morph can travel the
+    // real label by center+bounds+transform with its leading edge
+    // tracking the native title's leading edge exactly.
     self.titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.titleLabel.font = [UIFont systemFontOfSize:22 weight:UIFontWeightSemibold];
+    self.titleLabel.font = [UIFont systemFontOfSize:20 weight:UIFontWeightSemibold];
     self.titleLabel.numberOfLines = 1;
     self.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    self.titleLabel.adjustsFontSizeToFitWidth = YES;
+    self.titleLabel.minimumScaleFactor = 0.65;
+    self.titleLabel.layer.anchorPoint = CGPointMake(0, 0.5);
     [self addSubview:self.titleLabel];
 
     self.artistLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.artistLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
+    self.artistLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
     self.artistLabel.numberOfLines = 1;
     self.artistLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    self.artistLabel.adjustsFontSizeToFitWidth = YES;
+    self.artistLabel.minimumScaleFactor = 0.7;
+    self.artistLabel.layer.anchorPoint = CGPointMake(0, 0.5);
     [self addSubview:self.artistLabel];
 
     self.closeButton = [UIButton buttonWithType:UIButtonTypeSystem];
     if (@available(iOS 13.0, *)) {
         UIImageSymbolConfiguration *xCfg = [UIImageSymbolConfiguration
-            configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold];
+            configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
         UIImage *xmark = [[UIImage systemImageNamed:@"xmark"]
             imageWithConfiguration:xCfg];
         if (xmark) [self.closeButton setImage:xmark forState:UIControlStateNormal];
@@ -4199,9 +4399,9 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     [self addSubview:self.volumeView];
     if (@available(iOS 13.0, *)) {
         UIImageSymbolConfiguration *loCfg = [UIImageSymbolConfiguration
-            configurationWithPointSize:15 weight:UIImageSymbolWeightMedium];
+            configurationWithPointSize:18 weight:UIImageSymbolWeightMedium];
         UIImageSymbolConfiguration *hiCfg = [UIImageSymbolConfiguration
-            configurationWithPointSize:17 weight:UIImageSymbolWeightMedium];
+            configurationWithPointSize:20 weight:UIImageSymbolWeightMedium];
         self.volumeLowIcon = [[UIImageView alloc] initWithImage:
             [[UIImage systemImageNamed:@"speaker.fill"] imageWithConfiguration:loCfg]];
         self.volumeHighIcon = [[UIImageView alloc] initWithImage:
@@ -4217,19 +4417,19 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
                                                fallback:@"♪"
                                                   label:@"Lyrics"
                                                  action:@selector(ytmu_closeTapped:)
-                                              pointSize:17];
+                                              pointSize:20];
     self.queueButton = [self ytmu_bottomButtonWithImage:@"list.bullet"
                                                fallback:@"≡"
                                                   label:@"Up next"
                                                  action:@selector(ytmu_queueTapped:)
-                                              pointSize:17];
+                                              pointSize:20];
     // Sing, centre of the bottom row, Debug-gated like every Sing
     // surface; layout re-checks the unlock each pass.
     self.singButton = [self ytmu_bottomButtonWithImage:@"mic"
                                               fallback:@"Sing"
                                                  label:@"Sing: Normal"
                                                 action:@selector(ytmu_singTapped:)
-                                              pointSize:17];
+                                              pointSize:20];
     UILabel *singBadge = [[UILabel alloc] initWithFrame:CGRectMake(0, 31, 44, 11)];
     singBadge.tag = kYTMUMergedSingBadgeTag;
     singBadge.font = [UIFont systemFontOfSize:9 weight:UIFontWeightSemibold];
@@ -4251,7 +4451,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     // taptic toggle -- the controller page's toolbar, merged-shaped.
     self.providerPrevButton = [self ytmu_bottomButtonWithImage:@"chevron.left"
         fallback:@"<" label:@"Previous lyric provider"
-        action:@selector(ytmu_providerStepTapped:) pointSize:13];
+        action:@selector(ytmu_providerStepTapped:) pointSize:14];
     self.providerPrevButton.tag = -1;
     self.providerButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.providerButton.titleLabel.font =
@@ -4268,15 +4468,15 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     [self addSubview:self.providerButton];
     self.providerNextButton = [self ytmu_bottomButtonWithImage:@"chevron.right"
         fallback:@">" label:@"Next lyric provider"
-        action:@selector(ytmu_providerStepTapped:) pointSize:13];
+        action:@selector(ytmu_providerStepTapped:) pointSize:14];
     self.providerNextButton.hidden = YES;
     self.providerNextButton.tag = 1;
     self.retranslateButton = [self ytmu_bottomButtonWithImage:@"globe"
         fallback:@"T" label:@"Retranslate lyrics"
-        action:@selector(ytmu_retranslateTapped:) pointSize:15];
+        action:@selector(ytmu_retranslateTapped:) pointSize:16];
     self.offsetMinusButton = [self ytmu_bottomButtonWithImage:@"minus"
         fallback:@"-" label:@"Lyrics earlier"
-        action:@selector(ytmu_offsetStepTapped:) pointSize:15];
+        action:@selector(ytmu_offsetStepTapped:) pointSize:16];
     self.offsetMinusButton.tag = -1;
     self.offsetValueButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.offsetValueButton.titleLabel.font =
@@ -4291,11 +4491,11 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     [self addSubview:self.offsetValueButton];
     self.offsetPlusButton = [self ytmu_bottomButtonWithImage:@"plus"
         fallback:@"+" label:@"Lyrics later"
-        action:@selector(ytmu_offsetStepTapped:) pointSize:15];
+        action:@selector(ytmu_offsetStepTapped:) pointSize:16];
     self.offsetPlusButton.tag = 1;
     self.tapticButton = [self ytmu_bottomButtonWithImage:@"waveform"
         fallback:@"~" label:@"Taptic speaker"
-        action:@selector(ytmu_tapticTapped:) pointSize:15];
+        action:@selector(ytmu_tapticTapped:) pointSize:16];
 
     self.fpsLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     self.fpsLabel.font =
@@ -4351,13 +4551,8 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
                                   action:(SEL)action
                                pointSize:(CGFloat)pointSize {
     UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
-    if (@available(iOS 13.0, *)) {
-        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration
-            configurationWithPointSize:pointSize weight:UIImageSymbolWeightMedium];
-        UIImage *img = [[UIImage systemImageNamed:imageName]
-            imageWithConfiguration:cfg];
-        if (img) [b setImage:img forState:UIControlStateNormal];
-    }
+    UIImage *img = YTMUTransportGlyph(imageName, pointSize);
+    if (img) [b setImage:img forState:UIControlStateNormal];
     if (!b.currentImage) [b setTitle:fallback forState:UIControlStateNormal];
     b.accessibilityLabel = label;
     [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
@@ -4392,22 +4587,27 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
 }
 
 - (void)ytmu_refreshInk {
-    UIColor *ink = YTMULyricInk(0.9, 0.9, self);
+    UIColor *ink = YTMULyricInk(0.97, 0.97, self);
     self.titleLabel.textColor = YTMULyricInk(1.0, 1.0, self);
-    self.artistLabel.textColor = YTMULyricInk(0.6, 0.6, self);
+    self.artistLabel.textColor = YTMULyricInk(0.74, 0.74, self);
     self.emptyLabel.textColor = YTMULyricInk(0.75, 0.75, self);
-    for (UIButton *b in @[self.closeButton, self.prevButton, self.nextButton,
-                          self.lyricButton, self.queueButton,
-                          self.providerPrevButton, self.providerButton,
-                          self.providerNextButton, self.retranslateButton,
-                          self.offsetMinusButton, self.offsetValueButton,
-                          self.offsetPlusButton]) {
-        b.tintColor = ink;
-        [b setTitleColor:ink forState:UIControlStateNormal];
+    for (UIButton *b in @[self.closeButton, self.lyricButton,
+                          self.queueButton, self.providerPrevButton,
+                          self.providerButton, self.providerNextButton,
+                          self.retranslateButton, self.offsetMinusButton,
+                          self.offsetValueButton, self.offsetPlusButton,
+                          self.tapticButton]) {
+        if (![b.tintColor isEqual:ink]) b.tintColor = ink;
+        if (![[b titleColorForState:UIControlStateNormal] isEqual:ink])
+            [b setTitleColor:ink forState:UIControlStateNormal];
     }
-    UIColor *volTint = [YTMULyricInk(1.0, 1.0, self) colorWithAlphaComponent:0.65];
-    self.volumeLowIcon.tintColor = volTint;
-    self.volumeHighIcon.tintColor = volTint;
+    // Transport ink is owned by YTMUSetTransportIcons (full white);
+    // refreshInk must not dim it back to grey.
+    UIColor *volTint = [YTMULyricInk(1.0, 1.0, self) colorWithAlphaComponent:0.88];
+    if (![self.volumeLowIcon.tintColor isEqual:volTint])
+        self.volumeLowIcon.tintColor = volTint;
+    if (![self.volumeHighIcon.tintColor isEqual:volTint])
+        self.volumeHighIcon.tintColor = volTint;
     YTMUApplySeekColors(self.progressTrack, self.progressFill, self.progressKnob,
                         self.elapsedLabel, self.totalLabel, self);
     YTMUSetPlayButtonPlaying(self.playButton, self.isPlaying, self);
@@ -4419,13 +4619,19 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     [self ytmu_refreshProviderLabel];
     for (UIView *glass in @[self.transportGlass, self.closeGlass, self.lyricGlass,
                             self.queueGlass, self.singGlass, self.utilityGlass]) {
-        glass.backgroundColor = YTMUSongGlassFill(0.22);
-        glass.layer.borderColor = YTMUSongGlassBorder(0.30).CGColor;
+        UIColor *fill = YTMUSongGlassFill(0.20);
+        if (![glass.backgroundColor isEqual:fill])
+            glass.backgroundColor = fill;
+        CGColorRef border = YTMUSongGlassBorder(0.32).CGColor;
+        if (!CGColorEqualToColor(glass.layer.borderColor, border))
+            glass.layer.borderColor = border;
     }
-    self.thumbView.layer.borderColor =
-        [YTMULyricInk(0.25, 0.25, self) CGColor];
-    self.progressKnob.layer.borderColor =
-        [YTMULyricInk(0.35, 0.35, self) CGColor];
+    CGColorRef thumbBorder = [YTMULyricInk(0.30, 0.30, self) CGColor];
+    if (!CGColorEqualToColor(self.thumbView.layer.borderColor, thumbBorder))
+        self.thumbView.layer.borderColor = thumbBorder;
+    CGColorRef knobBorder = [YTMULyricInk(0.55, 0.55, self) CGColor];
+    if (!CGColorEqualToColor(self.progressKnob.layer.borderColor, knobBorder))
+        self.progressKnob.layer.borderColor = knobBorder;
 }
 
 - (void)layoutSubviews {
@@ -4449,6 +4655,11 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
         });
         return;
     }
+    // Mid-morph the real subviews are being animated between layout
+    // states; a layout pass here would reset their frames to the
+    // final state and jump the presentation. Final frames were
+    // computed before the morph started; landing re-runs layout.
+    if (self.morphing) return;
     CGFloat safeTop = 0, safeBottom = 0;
     if (@available(iOS 11.0, *)) {
         safeTop = self.safeAreaInsets.top;
@@ -4461,7 +4672,8 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
             if (safeBottom == 0) safeBottom = self.window.safeAreaInsets.bottom;
         }
     }
-    for (UIView *v in [self ytmu_backdropViews]) v.frame = self.bounds;
+    for (UIView *v in [self ytmu_backdropViews])
+        YTMUSetFrameIfChanged(v, self.bounds);
     if (!UIAccessibilityIsReduceMotionEnabled() &&
         ![self.artworkImageView.layer animationForKey:@"ytmuLyricsDrift"]) {
         CABasicAnimation *drift =
@@ -4476,27 +4688,36 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
         [self.artworkImageView.layer addAnimation:drift
                                            forKey:@"ytmuLyricsDrift"];
     }
-    if (self.artworkImageView.image)
-        YTMUSetThumbnailImage(self.thumbView, self.artworkImageView.image);
+    // No imageView writes in layout: the thumbnail image is set on
+    // open and on artwork arrival, never here.
 
-    // Merged portrait geometry, same numbers the controller page was
-    // screenshot-tuned with: 72pt cover, anchored bottom stack.
-    // Spotify proportions (measured from Chiu's recordings, pt):
-    // 28 side margin, 72 thumb radius 7, 18 gap, title 22/artist 16,
-    // like + close 44 circles at right, transport centres 92 apart.
+    // Merged portrait geometry: 28 side margin, 72 thumb radius 7,
+    // 14 gap, title 20/artist 15 shrink-to-fit, like + close 40pt
+    // buttons (32pt glass circle) at right -- proportionate to the
+    // thumbnail, where the old 44pt buttons + 29pt like glyph
+    // rivalled it and starved the title into an ellipsis.
     CGFloat margin = 28;
     CGFloat coverS = 72;
     CGFloat coverY = safeTop + 10;
-    self.thumbView.frame = CGRectMake(margin, coverY, coverS, coverS);
-    CGFloat infoX = margin + coverS + 18;
-    CGFloat infoY = coverY + 6;
-    CGFloat titleW = MAX(0., W - infoX - margin - 96);
-    self.titleLabel.frame = CGRectMake(infoX, infoY, titleW, 28);
-    self.artistLabel.frame = CGRectMake(infoX, infoY + 30, titleW, 20);
-    self.closeButton.frame = CGRectMake(W - margin - 44, coverY + 14, 44, 44);
-    self.likeButton.frame = CGRectMake(W - margin - 44 - 48, coverY + 14, 44, 44);
-    self.fpsLabel.frame = CGRectMake(margin, coverY + coverS + 4, 140, 20);
-    if (!self.fpsLabel.hidden) [self bringSubviewToFront:self.fpsLabel];
+    YTMUSetFrameIfChanged(self.thumbView,
+                          CGRectMake(margin, coverY, coverS, coverS));
+    CGFloat infoX = margin + coverS + 14;
+    CGFloat infoY = coverY + 8;
+    CGFloat headerBtn = 40, headerGap = 8;
+    CGFloat titleW = MAX(0., W - infoX - margin - headerBtn * 2 - headerGap);
+    YTMUSetFrameIfChanged(self.titleLabel,
+                          CGRectMake(infoX, infoY, titleW, 26));
+    YTMUSetFrameIfChanged(self.artistLabel,
+                          CGRectMake(infoX, infoY + 28, titleW, 20));
+    YTMUSetFrameIfChanged(self.closeButton,
+        CGRectMake(W - margin - headerBtn, coverY + 16, headerBtn, headerBtn));
+    YTMUSetFrameIfChanged(self.likeButton,
+        CGRectMake(W - margin - headerBtn * 2 - headerGap, coverY + 16,
+                   headerBtn, headerBtn));
+    YTMUSetFrameIfChanged(self.fpsLabel,
+                          CGRectMake(margin, coverY + coverS + 4, 140, 20));
+    if (!self.fpsLabel.hidden && self.subviews.lastObject != self.fpsLabel)
+        [self bringSubviewToFront:self.fpsLabel];
 
     CGFloat iconS = 48, playD = 48, tGap = 44;
     CGFloat transH = playD;
@@ -4506,59 +4727,71 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     CGFloat transY = MAX(coverY + coverS + 44, H - safeBottom - needBottom);
     CGFloat totalBtnW = iconS + playD + iconS + tGap * 2;
     CGFloat btnX0 = floor((W - totalBtnW) / 2.0);
-    self.prevButton.frame = CGRectMake(btnX0, transY, iconS, iconS);
-    self.playButton.frame = CGRectMake(btnX0 + iconS + tGap, transY, playD, playD);
-    self.nextButton.frame = CGRectMake(btnX0 + iconS + tGap + playD + tGap,
-                                       transY, iconS, iconS);
+    YTMUSetFrameIfChanged(self.prevButton,
+                          CGRectMake(btnX0, transY, iconS, iconS));
+    YTMUSetFrameIfChanged(self.playButton,
+                          CGRectMake(btnX0 + iconS + tGap, transY, playD, playD));
+    YTMUSetFrameIfChanged(self.nextButton,
+        CGRectMake(btnX0 + iconS + tGap + playD + tGap, transY, iconS, iconS));
 
     CGFloat trackW = W - margin * 2;
     CGFloat trackY = transY - 34;
     CGFloat timesY = trackY + 10;
-    self.elapsedLabel.frame = CGRectMake(margin, timesY, 64, 16);
-    self.totalLabel.frame = CGRectMake(W - margin - 64, timesY, 64, 16);
-    // Utility row pill above the seek bar. Widths are budgeted against
-    // trackW with the taptic button reserved at the right edge: the old
-    // fixed 36pt buttons + 26%-of-track provider label summed past the
-    // taptic frame on a 428pt phone, so offset-plus and taptic overlapped
-    // and the pill read crowded. Provider section collapses entirely
-    // while its source is unknown (hidden, no literal "provider").
-    CGFloat utilH = 36, utilY = trackY - utilH - 14;
+    // Elapsed left edge = track start, total right edge = track end.
+    YTMUSetFrameIfChanged(self.elapsedLabel,
+                          CGRectMake(margin, timesY, 64, 16));
+    YTMUSetFrameIfChanged(self.totalLabel,
+                          CGRectMake(W - margin - 64, timesY, 64, 16));
+    // Utility row pill above the seek bar, budgeted against trackW
+    // with the taptic button reserved at the right edge. Provider
+    // section collapses entirely while its source is unknown.
+    CGFloat utilH = 34, utilY = trackY - utilH - 14;
     CGFloat ux = margin;
     CGFloat uBtn = 32, uGap = 4, offsetW = 50;
     BOOL showProvider = !self.providerButton.hidden;
-    CGFloat fixedW = uBtn * 3 + offsetW + uGap * 3;  // globe, -, value, +, gaps
+    CGFloat fixedW = uBtn * 3 + offsetW + uGap * 3;
     if (showProvider) fixedW += uBtn * 2 + uGap;
     CGFloat provW = showProvider
         ? MIN(118., MAX(52., trackW - fixedW - uBtn - uGap)) : 0;
     if (showProvider) {
-        self.providerPrevButton.frame = CGRectMake(ux, utilY, uBtn, utilH); ux += uBtn;
-        self.providerButton.frame = CGRectMake(ux, utilY, provW, utilH); ux += provW;
-        self.providerNextButton.frame = CGRectMake(ux, utilY, uBtn, utilH); ux += uBtn + uGap;
+        YTMUSetFrameIfChanged(self.providerPrevButton,
+                              CGRectMake(ux, utilY, uBtn, utilH)); ux += uBtn;
+        YTMUSetFrameIfChanged(self.providerButton,
+                              CGRectMake(ux, utilY, provW, utilH)); ux += provW;
+        YTMUSetFrameIfChanged(self.providerNextButton,
+                              CGRectMake(ux, utilY, uBtn, utilH)); ux += uBtn + uGap;
     }
-    self.retranslateButton.frame = CGRectMake(ux, utilY, uBtn, utilH); ux += uBtn + uGap;
-    self.offsetMinusButton.frame = CGRectMake(ux, utilY, uBtn, utilH); ux += uBtn;
-    self.offsetValueButton.frame = CGRectMake(ux, utilY, offsetW, utilH); ux += offsetW;
-    self.offsetPlusButton.frame = CGRectMake(ux, utilY, uBtn, utilH);
-    self.tapticButton.frame = CGRectMake(W - margin - uBtn, utilY, uBtn, utilH);
+    YTMUSetFrameIfChanged(self.retranslateButton,
+                          CGRectMake(ux, utilY, uBtn, utilH)); ux += uBtn + uGap;
+    YTMUSetFrameIfChanged(self.offsetMinusButton,
+                          CGRectMake(ux, utilY, uBtn, utilH)); ux += uBtn;
+    YTMUSetFrameIfChanged(self.offsetValueButton,
+                          CGRectMake(ux, utilY, offsetW, utilH)); ux += offsetW;
+    YTMUSetFrameIfChanged(self.offsetPlusButton,
+                          CGRectMake(ux, utilY, uBtn, utilH));
+    YTMUSetFrameIfChanged(self.tapticButton,
+                          CGRectMake(W - margin - uBtn, utilY, uBtn, utilH));
     [self ytmu_frameGlass:self.utilityGlass
                     frame:CGRectMake(margin, utilY, trackW, utilH)
                     below:showProvider ? self.providerPrevButton
                                        : self.retranslateButton];
-    self.progressTrack.frame = CGRectMake(margin, trackY, trackW,
-                                          kYTMUSeekTrackHeight);
-    self.seekHitView.frame = CGRectMake(margin, trackY - 14, trackW, 32);
+    YTMUSetFrameIfChanged(self.progressTrack,
+        CGRectMake(margin, trackY, trackW, kYTMUSeekTrackHeight));
+    YTMUSetFrameIfChanged(self.seekHitView,
+                          CGRectMake(margin, trackY - 14, trackW, 32));
     YTMUUpdateProgressViews(self.progressTrack, self.progressFill,
                             self.progressKnob, self.elapsedLabel, self.totalLabel);
 
     CGFloat volY = transY + transH + 18;
-    CGFloat volIconS = 24, volIconGap = 6;
-    self.volumeView.frame = CGRectMake(margin + volIconS + volIconGap, volY,
-                                       trackW - (volIconS + volIconGap) * 2, volH);
-    self.volumeLowIcon.frame = CGRectMake(margin, volY + (volH - volIconS) / 2.0,
-                                          volIconS, volIconS);
-    self.volumeHighIcon.frame = CGRectMake(W - margin - volIconS,
-                                           volY + (volH - volIconS) / 2.0,
-                                           volIconS, volIconS);
+    CGFloat volIconS = 28, volIconGap = 4;
+    YTMUSetFrameIfChanged(self.volumeView,
+        CGRectMake(margin + volIconS + volIconGap, volY,
+                   trackW - (volIconS + volIconGap) * 2, volH));
+    YTMUSetFrameIfChanged(self.volumeLowIcon,
+        CGRectMake(margin, volY + (volH - volIconS) / 2.0, volIconS, volIconS));
+    YTMUSetFrameIfChanged(self.volumeHighIcon,
+        CGRectMake(W - margin - volIconS, volY + (volH - volIconS) / 2.0,
+                   volIconS, volIconS));
     for (UIView *sv in self.volumeView.subviews) {
         if ([sv isKindOfClass:[UISlider class]])
             YTMUStyleMergedVolumeSlider((UISlider *)sv, self);
@@ -4566,16 +4799,19 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
 
     CGFloat botY = volY + volH + 12;
     CGFloat botScale = W / 428.0;
-    self.lyricButton.frame = CGRectMake(87 * botScale - bottomRowH / 2.0, botY,
-                                        bottomRowH, bottomRowH);
-    self.queueButton.frame = CGRectMake(341 * botScale - bottomRowH / 2.0, botY,
-                                        bottomRowH, bottomRowH);
-    self.singButton.hidden = !YTMUSingUnlocked();
-    self.singButton.frame = CGRectMake((W - bottomRowH) / 2.0, botY,
-                                       bottomRowH, bottomRowH);
+    YTMUSetFrameIfChanged(self.lyricButton,
+        CGRectMake(87 * botScale - bottomRowH / 2.0, botY,
+                   bottomRowH, bottomRowH));
+    YTMUSetFrameIfChanged(self.queueButton,
+        CGRectMake(341 * botScale - bottomRowH / 2.0, botY,
+                   bottomRowH, bottomRowH));
+    YTMUSetHiddenIfChanged(self.singButton, !YTMUSingUnlocked());
+    YTMUSetFrameIfChanged(self.singButton,
+        CGRectMake((W - bottomRowH) / 2.0, botY, bottomRowH, bottomRowH));
     UILabel *singBadge = [self.singButton viewWithTag:kYTMUMergedSingBadgeTag];
     if (singBadge)
-        singBadge.frame = CGRectMake(0, bottomRowH - 13, bottomRowH, 11);
+        YTMUSetFrameIfChanged(singBadge,
+                              CGRectMake(0, bottomRowH - 13, bottomRowH, 11));
 
     // Glass behind the bare glyphs, framed from the controls.
     CGRect trio = CGRectUnion(self.prevButton.frame, self.nextButton.frame);
@@ -4583,7 +4819,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     [self ytmu_frameGlass:self.transportGlass frame:CGRectInset(trio, -14, -6)
                     below:self.prevButton];
     [self ytmu_frameGlass:self.closeGlass
-                    frame:CGRectInset(self.closeButton.frame, 3, 3)
+                    frame:CGRectInset(self.closeButton.frame, 4, 4)
                     below:self.closeButton];
     [self ytmu_frameGlass:self.lyricGlass
                     frame:CGRectInset(self.lyricButton.frame, 3, 3)
@@ -4591,25 +4827,47 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     [self ytmu_frameGlass:self.queueGlass
                     frame:CGRectInset(self.queueButton.frame, 3, 3)
                     below:self.queueButton];
-    self.singGlass.hidden = self.singButton.hidden;
+    YTMUSetHiddenIfChanged(self.singGlass, self.singButton.hidden);
     [self ytmu_frameGlass:self.singGlass
                     frame:CGRectInset(self.singButton.frame, 3, 3)
                     below:self.singButton];
 
+    // Table: frame ends above the utility pill (no lyric ever draws
+    // under the chrome stack), and the bottom contentInset clears
+    // the whole stack -- pill + seek + transport + volume + bottom
+    // row -- so the last lines can scroll fully clear of it.
     CGFloat tableTop = coverY + coverS + 16;
-    CGFloat tableH = MAX(0., (utilY - 8) - tableTop);
-    self.tableView.frame = CGRectMake(0, tableTop, W, tableH);
-    self.emptyLabel.frame = CGRectMake(margin, tableTop, trackW, tableH);
+    CGFloat tableH = MAX(0., (utilY - 10) - tableTop);
+    YTMUSetFrameIfChanged(self.tableView,
+                          CGRectMake(0, tableTop, W, tableH));
+    CGFloat chromeH = H - utilY;
+    UIEdgeInsets insets = UIEdgeInsetsMake(32, 0, chromeH + 12, 0);
+    if (!UIEdgeInsetsEqualToEdgeInsets(self.tableView.contentInset, insets)) {
+        self.tableView.contentInset = insets;
+        self.tableView.scrollIndicatorInsets = insets;
+    }
+    if (!CGRectEqualToRect(self.tableFadeMask.frame, self.tableView.bounds))
+        self.tableFadeMask.frame = self.tableView.bounds;
+    YTMUSetFrameIfChanged(self.emptyLabel,
+                          CGRectMake(margin, tableTop, trackW, tableH));
     [self ytmu_updateEmptyState];
     [self ytmu_refitFontSize];
 }
 
 - (void)ytmu_frameGlass:(UIView *)glass frame:(CGRect)frame below:(UIView *)below {
-    glass.frame = frame;
-    glass.layer.cornerRadius = MIN(CGRectGetWidth(frame),
-                                   CGRectGetHeight(frame)) * 0.5;
-    if (below && glass.superview == self)
-        [self insertSubview:glass belowSubview:below];
+    YTMUSetFrameIfChanged(glass, frame);
+    CGFloat radius = MIN(CGRectGetWidth(frame), CGRectGetHeight(frame)) * 0.5;
+    if (fabs(glass.layer.cornerRadius - radius) > 0.5)
+        glass.layer.cornerRadius = radius;
+    // Reorder only when actually wrong: an unconditional insert in
+    // layout dirty-marks the host and re-enters layout (watchdog).
+    if (below && glass.superview == self) {
+        NSUInteger glassIndex = [self.subviews indexOfObject:glass];
+        NSUInteger belowIndex = [self.subviews indexOfObject:below];
+        if (glassIndex != NSNotFound && belowIndex != NSNotFound &&
+            glassIndex > belowIndex)
+            [self insertSubview:glass belowSubview:below];
+    }
 }
 
 - (void)ytmu_updateEmptyState {
@@ -4624,17 +4882,20 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
         else if (self.isLoading)
             shown = @"Loading...";
     }
-    self.emptyLabel.hidden = shown.length == 0;
-    self.emptyLabel.text = shown;
-    if (!self.emptyLabel.hidden) [self bringSubviewToFront:self.emptyLabel];
+    YTMUSetHiddenIfChanged(self.emptyLabel, shown.length == 0);
+    if (![self.emptyLabel.text isEqualToString:shown])
+        self.emptyLabel.text = shown;
+    if (!self.emptyLabel.hidden &&
+        self.subviews.lastObject != self.emptyLabel)
+        [self bringSubviewToFront:self.emptyLabel];
 }
 
 #pragma mark - Open / close morph
 
-// Anchored chrome that fades as one during the morph. It used to sit at
-// final frames/alpha from frame one over the still-visible native
-// player chrome -- duplicate transport/seek/volume ghosting while the
-// backdrop crossfaded underneath it.
+// Anchored chrome that moves/fades as one during the morph: the
+// merged view's real subviews, translated down toward the player
+// chrome's positions and faded, on the same timeline as the native
+// chrome fading out -- a crossfade in place, not a swap.
 - (NSArray<UIView *> *)ytmu_chromeViews {
     NSMutableArray *views = [NSMutableArray array];
     for (UIView *v in @[self.closeButton, self.likeButton,
@@ -4648,12 +4909,39 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
                         self.offsetValueButton, self.offsetPlusButton,
                         self.tapticButton, self.transportGlass,
                         self.closeGlass, self.lyricGlass, self.queueGlass,
-                        self.singGlass, self.utilityGlass]) {
+                        self.singGlass, self.utilityGlass, self.fpsLabel]) {
         if (v) [views addObject:v];
     }
     if (self.volumeLowIcon) [views addObject:self.volumeLowIcon];
     if (self.volumeHighIcon) [views addObject:self.volumeHighIcon];
     return views;
+}
+
+// Place a real header label on a native frame: bounds wide enough
+// for the full native text at the label's own font, scaled so the
+// rendered size matches the native label, leading edge anchored.
+// Animating bounds+center+transform to the header frame then
+// travels the actual label with the cover and only ellipsises as
+// it lands -- the old clone was born truncated at final width.
+- (void)ytmu_placeLabel:(UILabel *)label
+          onNativeFrame:(CGRect)nativeFrame
+                  scale:(CGFloat)scale {
+    scale = MIN(1.8, MAX(0.6, scale ?: 1));
+    label.bounds = CGRectMake(0, 0,
+                              CGRectGetWidth(nativeFrame) / scale,
+                              CGRectGetHeight(nativeFrame) / scale);
+    label.center = CGPointMake(CGRectGetMinX(nativeFrame),
+                               CGRectGetMidY(nativeFrame));
+    label.transform = CGAffineTransformMakeScale(scale, scale);
+    label.alpha = 1;
+}
+- (void)ytmu_placeLabel:(UILabel *)label onFinalFrame:(CGRect)finalFrame {
+    label.bounds = CGRectMake(0, 0, CGRectGetWidth(finalFrame),
+                              CGRectGetHeight(finalFrame));
+    label.center = CGPointMake(CGRectGetMinX(finalFrame),
+                               CGRectGetMidY(finalFrame));
+    label.transform = CGAffineTransformIdentity;
+    label.alpha = 1;
 }
 
 - (void)ytmu_openInHost:(UIView *)host
@@ -4665,8 +4953,8 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     self.frame = host.bounds;
     self.autoresizingMask =
         UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    // Badge text is never a seed: a finder mistake must not become the
-    // header, the flying snapshot, or the close-morph target text.
+    // Badge text is never a seed: a finder mistake must not become
+    // the header or the close-morph target text.
     self.seedTitle = YTMUIsMetadataJunkText(nativeTitle.text)
         ? nil : nativeTitle.text;
     self.seedArtist = YTMUIsMetadataJunkText(nativeArtist.text)
@@ -4692,17 +4980,25 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
             [nativeArtist convertRect:nativeArtist.bounds toView:host]];
     if (self.seedTitle) state[@"nativeTitleText"] = self.seedTitle;
     if (self.seedArtist) state[@"nativeArtistText"] = self.seedArtist;
+    if (nativeTitle)
+        state[@"titleScale"] = @(nativeTitle.font.pointSize /
+            MAX(1.0, self.titleLabel.font.pointSize));
+    if (nativeArtist)
+        state[@"artistScale"] = @(nativeArtist.font.pointSize /
+            MAX(1.0, self.artistLabel.font.pointSize));
 
-    YTMUHideHostChromeForLyrics(self, host);
-    NSMutableArray *nativeViews = [NSMutableArray array];
-    // The native cover view itself is hidden by the caller through
-    // the same list; here title/artist join it.
-    if (nativeTitle) [nativeViews addObject:nativeTitle];
-    if (nativeArtist) [nativeViews addObject:nativeArtist];
-    if (state[@"nativeCoverView"]) [nativeViews addObject:state[@"nativeCoverView"]];
-    YTMUHideNativeViewsForLyrics(self, nativeViews);
+    // Record (do not yet hide) the native chrome, and enter the
+    // hierarchy so final frames can be computed. Everything below
+    // runs synchronously before the next presented frame: the first
+    // frame the user sees already has the real thumb/title/artist
+    // sitting on the native cover/title/artist frames, the backdrop
+    // at alpha 0 over the player's own backdrop, and the merged
+    // chrome offset toward the player chrome -- no clone layer, no
+    // opaque swap, no header already at its final position.
+    YTMURecordHostChromeForLyrics(self, host);
     [host addSubview:self];
     [host bringSubviewToFront:self];
+    self.morphing = NO;
     [self layoutIfNeeded];
     self.opened = YES;
     if (videoID.length) {
@@ -4712,155 +5008,147 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
         [self ytmu_updateEmptyState];
     }
     if (reduceMotion) {
+        NSMutableArray *nativeViews = [NSMutableArray array];
+        if (nativeTitle) [nativeViews addObject:nativeTitle];
+        if (nativeArtist) [nativeViews addObject:nativeArtist];
+        if (state[@"nativeCoverView"]) [nativeViews addObject:state[@"nativeCoverView"]];
+        YTMUHideNativeViewsForLyrics(self, nativeViews);
+        YTMUFinishHideHostChromeForLyrics(self);
         sendDebugLog(@"[MUSIC] merged lyrics view in player surface (reduce motion, instant)");
         return;
     }
     sendDebugLog(@"[MUSIC] merged lyrics view in player surface (no VC)");
-    // Two layout states, ~0.38s: cover/title/artist fly as shared
-    // elements, anchored chrome fades in at its final frames, lyrics
-    // blur-to-sharp. The backdrop is opaque from frame one (same song
-    // tint as the player field): crossfading it from transparent let
-    // native badge/action-row/transport ghost through and read as a
-    // header swap when it finally covered them.
-    self.backgroundColor = YTMUBgBaseColor(self);
-    self.opaque = YES;
-    self.tag = 8902;   // morphing (artwork arrival updates snapshots)
-    CGRect thumbRect = [self.thumbView convertRect:self.thumbView.bounds
-                                            toView:host];
-    CGRect titleFinal = [self.titleLabel convertRect:self.titleLabel.bounds
-                                              toView:host];
-    CGRect artistFinal = [self.artistLabel convertRect:self.artistLabel.bounds
-                                                toView:host];
-    if (nativeTitle)
-        state[@"titleScale"] = @(nativeTitle.font.pointSize /
-            MAX(1.0, self.titleLabel.font.pointSize));
-    if (nativeArtist)
-        state[@"artistScale"] = @(nativeArtist.font.pointSize /
-            MAX(1.0, self.artistLabel.font.pointSize));
-    for (UIView *v in [self ytmu_backdropViews]) v.alpha = 1;
+    self.morphing = YES;
+    self.backgroundColor = [UIColor clearColor];
+    self.opaque = NO;
+    CGRect thumbFinal = self.thumbView.frame;
+    CGRect titleFinal = self.titleLabel.frame;
+    CGRect artistFinal = self.artistLabel.frame;
+    CGRect coverInSelf = CGRectIsEmpty(coverFrame) ? CGRectZero
+        : [host convertRect:coverFrame toView:self];
+    CGRect titleNative = [state[@"titleFrame"] CGRectValue];
+    CGRect artistNative = [state[@"artistFrame"] CGRectValue];
+    if (!CGRectIsEmpty(titleNative))
+        titleNative = [host convertRect:titleNative toView:self];
+    if (!CGRectIsEmpty(artistNative))
+        artistNative = [host convertRect:artistNative toView:self];
+    BOOL travelCover = coverImage && !CGRectIsEmpty(coverInSelf);
+    BOOL travelTitle = nativeTitle && self.seedTitle &&
+                       !CGRectIsEmpty(titleNative);
+    BOOL travelArtist = nativeArtist && self.seedArtist &&
+                        !CGRectIsEmpty(artistNative);
+
+    // Initial state of the REAL subviews.
+    for (UIView *v in [self ytmu_backdropViews]) v.alpha = 0;
     NSArray<UIView *> *chrome = [self ytmu_chromeViews];
     NSMutableArray *chromeAlphas = [NSMutableArray array];
     for (UIView *v in chrome) {
         [chromeAlphas addObject:@(v.alpha)];
         v.alpha = 0;
+        v.transform = CGAffineTransformMakeTranslation(0, 28);
     }
     self.tableView.alpha = 0;
     self.emptyLabel.alpha = 0;
     self.tableView.transform = CGAffineTransformConcat(
         CGAffineTransformMakeScale(.98, .98),
         CGAffineTransformMakeTranslation(0, 12));
-    self.thumbView.alpha = 0;
-    self.titleLabel.alpha = 0;
-    self.artistLabel.alpha = 0;
+    if (travelCover) {
+        self.thumbView.frame = coverInSelf;
+        self.thumbView.layer.cornerRadius = 12;
+        self.thumbView.alpha = 1;
+    } else {
+        self.thumbView.alpha = 0;
+    }
+    if (travelTitle) {
+        if (![self.titleLabel.text isEqualToString:self.seedTitle])
+            self.titleLabel.text = self.seedTitle;
+        [self ytmu_placeLabel:self.titleLabel onNativeFrame:titleNative
+                        scale:[state[@"titleScale"] doubleValue]];
+    } else {
+        self.titleLabel.alpha = 0;
+    }
+    if (travelArtist) {
+        if (![self.artistLabel.text isEqualToString:self.seedArtist])
+            self.artistLabel.text = self.seedArtist;
+        [self ytmu_placeLabel:self.artistLabel onNativeFrame:artistNative
+                        scale:[state[@"artistScale"] doubleValue]];
+    } else {
+        self.artistLabel.alpha = 0;
+    }
     if (self.currentIndex >= 0)
         YTMUScrollTableToRow(self.tableView, (NSInteger)self.lyrics.count,
                              self.currentIndex, YES);
-    UIVisualEffectView *lyricsBlur = [[UIVisualEffectView alloc]
-        initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleRegular]];
-    lyricsBlur.frame = self.tableView.frame;
-    lyricsBlur.autoresizingMask =
-        UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    lyricsBlur.userInteractionEnabled = NO;
-    [self addSubview:lyricsBlur];
+    // Swap frame: the real thumb/title/artist now occupy the native
+    // frames, so the native three hide underneath them. Nothing
+    // else native hides -- overlay/controls/footer fade in place.
+    NSMutableArray *nativeViews = [NSMutableArray array];
+    if (travelTitle) [nativeViews addObject:nativeTitle];
+    if (travelArtist) [nativeViews addObject:nativeArtist];
+    if (travelCover && state[@"nativeCoverView"])
+        [nativeViews addObject:state[@"nativeCoverView"]];
+    YTMUHideNativeViewsForLyrics(self, nativeViews);
+
     __weak typeof(self) weakSelf = self;
-    // Idempotent landing: thumb/header/chrome reveal and snapshot
-    // removal happen in ONE synchronous block, whichever animation
-    // completes first (plus a failsafe), so no frame shows both the
-    // snapshot and its landing view, or neither.
     void (^finishOpen)(void) = ^{
         NSMutableDictionary *st = YTMUMorphState(weakSelf, NO);
         if (!weakSelf || [st[@"morphGen"] integerValue] != gen) return;
         if ([st[@"openFinishedGen"] integerValue] == gen) return;
         st[@"openFinishedGen"] = @(gen);
+        weakSelf.morphing = NO;
         weakSelf.thumbView.alpha = 1;
+        weakSelf.thumbView.transform = CGAffineTransformIdentity;
         weakSelf.titleLabel.alpha = 1;
         weakSelf.artistLabel.alpha = 1;
         weakSelf.tableView.alpha = 1;
         weakSelf.emptyLabel.alpha = 1;
         weakSelf.tableView.transform = CGAffineTransformIdentity;
-        for (NSUInteger i = 0; i < chrome.count; i++)
+        for (NSUInteger i = 0; i < chrome.count; i++) {
             chrome[i].alpha = [chromeAlphas[i] doubleValue];
+            chrome[i].transform = CGAffineTransformIdentity;
+        }
         for (UIView *v in [weakSelf ytmu_backdropViews]) v.alpha = 1;
         weakSelf.backgroundColor = YTMUBgBaseColor(weakSelf);
         weakSelf.opaque = YES;
-        weakSelf.tag = 9998;
-        [lyricsBlur removeFromSuperview];
-        YTMURemoveMorphSnapshots(host);
+        YTMUFinishHideHostChromeForLyrics(weakSelf);
+        [weakSelf setNeedsLayout];
+        [weakSelf layoutIfNeeded];
     };
-    [UIView animateWithDuration:.30 delay:.06
+    // One timeline: cover, title, artist, backdrop tint/blur, table
+    // and both chromes move together over ~0.38s ease-in-out.
+    [UIView animateWithDuration:.38 delay:0
         options:UIViewAnimationOptionCurveEaseInOut |
                 UIViewAnimationOptionAllowUserInteraction |
                 UIViewAnimationOptionBeginFromCurrentState
         animations:^{
-            for (NSUInteger i = 0; i < chrome.count; i++)
-                chrome[i].alpha = [chromeAlphas[i] doubleValue];
-        } completion:nil];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                 (int64_t)(0.40 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ finishOpen(); });
-    [UIView animateWithDuration:.3 delay:.08
-        options:UIViewAnimationOptionCurveEaseInOut |
-                UIViewAnimationOptionAllowUserInteraction |
-                UIViewAnimationOptionBeginFromCurrentState
-        animations:^{
+            if (travelCover) {
+                weakSelf.thumbView.frame = thumbFinal;
+                weakSelf.thumbView.layer.cornerRadius = 7;
+            } else {
+                weakSelf.thumbView.alpha = 1;
+            }
+            if (travelTitle)
+                [weakSelf ytmu_placeLabel:weakSelf.titleLabel
+                             onFinalFrame:titleFinal];
+            else
+                weakSelf.titleLabel.alpha = 1;
+            if (travelArtist)
+                [weakSelf ytmu_placeLabel:weakSelf.artistLabel
+                             onFinalFrame:artistFinal];
+            else
+                weakSelf.artistLabel.alpha = 1;
+            for (UIView *v in [weakSelf ytmu_backdropViews]) v.alpha = 1;
             weakSelf.tableView.alpha = 1;
             weakSelf.emptyLabel.alpha = 1;
             weakSelf.tableView.transform = CGAffineTransformIdentity;
-            lyricsBlur.effect = nil;
-        } completion:nil];
-    if (coverImage && !CGRectIsEmpty(coverFrame) && !CGRectIsEmpty(thumbRect)) {
-        UIImageView *snap = [[UIImageView alloc]
-            initWithImage:YTMUSquareArtImage(coverImage)];
-        snap.contentMode = UIViewContentModeScaleAspectFill;
-        snap.clipsToBounds = YES;
-        snap.userInteractionEnabled = NO;
-        snap.tag = 8911;
-        snap.layer.cornerRadius = 12;
-        snap.layer.cornerCurve = kCACornerCurveContinuous;
-        snap.frame = coverFrame;
-        [host addSubview:snap];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                     (int64_t)(1.2 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            [snap removeFromSuperview];
-        });
-        snap.backgroundColor = [UIColor clearColor];
-        [UIView animateWithDuration:.38 delay:0
-            options:UIViewAnimationOptionCurveEaseInOut |
-                    UIViewAnimationOptionAllowUserInteraction |
-                    UIViewAnimationOptionBeginFromCurrentState
-            animations:^{
-                snap.frame = thumbRect;
-                snap.layer.cornerRadius = 7;
-            } completion:^(__unused BOOL f) { finishOpen(); }];
-    } else {
-        [UIView animateWithDuration:.3 delay:.08
-            options:UIViewAnimationOptionCurveEaseInOut |
-                    UIViewAnimationOptionAllowUserInteraction
-            animations:^{ weakSelf.thumbView.alpha = 1; } completion:nil];
-    }
-    UILabel *titleSnap = nil, *artistSnap = nil;
-    if (nativeTitle && self.seedTitle) {
-        titleSnap = YTMUMakeHeaderSnapshot(self.titleLabel, self.seedTitle,
-            titleFinal, [state[@"titleFrame"] CGRectValue],
-            [state[@"titleScale"] doubleValue] ?: 1, 8913, host);
-        YTMUAnimateHeaderSnapshot(titleSnap, titleFinal, 1);
-    }
-    if (nativeArtist && self.seedArtist) {
-        artistSnap = YTMUMakeHeaderSnapshot(self.artistLabel, self.seedArtist,
-            artistFinal, [state[@"artistFrame"] CGRectValue],
-            [state[@"artistScale"] doubleValue] ?: 1, 8914, host);
-        YTMUAnimateHeaderSnapshot(artistSnap, artistFinal, 1);
-    }
-    if (!titleSnap || !artistSnap) {
-        [UIView animateWithDuration:.3 delay:.08
-            options:UIViewAnimationOptionCurveEaseInOut |
-                    UIViewAnimationOptionAllowUserInteraction
-            animations:^{
-                if (!titleSnap) weakSelf.titleLabel.alpha = 1;
-                if (!artistSnap) weakSelf.artistLabel.alpha = 1;
-            } completion:nil];
-    }
+            for (NSUInteger i = 0; i < chrome.count; i++) {
+                chrome[i].alpha = [chromeAlphas[i] doubleValue];
+                chrome[i].transform = CGAffineTransformIdentity;
+            }
+            YTMUSetHostChromeAlphaFraction(weakSelf, 0);
+        } completion:^(__unused BOOL finished) { finishOpen(); }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(0.46 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ finishOpen(); });
 }
 
 // Reopen during the close morph: land the old surface instantly so
@@ -4878,6 +5166,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
         // the tick/stream rather than leaking on the display link's
         // retain of its target.
         self.closing = YES;
+        self.morphing = NO;
         if (g_mergedLyricsView == self) g_mergedLyricsView = nil;
         [self.displayLink invalidate];
         YTMUCancelLyricsStream(self.streamClient);
@@ -4905,11 +5194,14 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
         NSMutableDictionary *st = YTMUMorphState(self, NO);
         if ([st[@"detachedGen"] integerValue] == gen) return;
         st[@"detachedGen"] = @(gen);
+        self.morphing = NO;
         if (!g_mergedLyricsView || g_mergedLyricsView == self) {
+            // Landing swap frame: the real thumb/title/artist are
+            // back on the native frames, so the native three and the
+            // native chrome return verbatim as this view leaves.
             YTMURestoreNativeViewsForLyrics(self);
             YTMURestoreHostChromeForLyrics(self);
         }
-        if (host) YTMURemoveMorphSnapshots(host);
         [self.displayLink invalidate];
         YTMUCancelLyricsStream(self.streamClient);
         self.streamClient = nil;
@@ -4923,101 +5215,79 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
         detach();
         return;
     }
-    YTMURemoveMorphSnapshots(host);
-    CGRect thumbRect = [self.thumbView convertRect:self.thumbView.bounds
-                                            toView:host];
-    CGRect titleFinal = [self.titleLabel convertRect:self.titleLabel.bounds
-                                              toView:host];
-    CGRect artistFinal = [self.artistLabel convertRect:self.artistLabel.bounds
-                                                toView:host];
+    // Rapid close mid-open (or any in-flight morph): freeze the real
+    // subviews and native chrome at their presented values first, so
+    // the reverse timeline starts from the screen, not the model.
+    YTMUCapturePresentationState(self);
+    YTMUCaptureHostChromeAlpha(self);
+    self.morphing = YES;
+    CGRect coverInSelf = CGRectIsEmpty(coverFrame) ? CGRectZero
+        : [host convertRect:coverFrame toView:self];
     CGRect titleNative = [state[@"titleFrame"] CGRectValue];
     CGRect artistNative = [state[@"artistFrame"] CGRectValue];
+    if (!CGRectIsEmpty(titleNative))
+        titleNative = [host convertRect:titleNative toView:self];
+    if (!CGRectIsEmpty(artistNative))
+        artistNative = [host convertRect:artistNative toView:self];
     CGFloat titleScale = [state[@"titleScale"] doubleValue] ?: 1;
     CGFloat artistScale = [state[@"artistScale"] doubleValue] ?: 1;
-    self.tag = 8902;
+    BOOL travelCover = coverImage && !CGRectIsEmpty(coverInSelf);
+    BOOL travelTitle = !CGRectIsEmpty(titleNative) &&
+                       (state[@"nativeTitleText"] || self.titleLabel.text.length);
+    BOOL travelArtist = !CGRectIsEmpty(artistNative) &&
+                        (state[@"nativeArtistText"] || self.artistLabel.text.length);
+    if (travelTitle && state[@"nativeTitleText"] &&
+        ![self.titleLabel.text isEqualToString:state[@"nativeTitleText"]])
+        self.titleLabel.text = state[@"nativeTitleText"];
+    if (travelArtist && state[@"nativeArtistText"] &&
+        ![self.artistLabel.text isEqualToString:state[@"nativeArtistText"]])
+        self.artistLabel.text = state[@"nativeArtistText"];
     self.backgroundColor = [UIColor clearColor];
     self.opaque = NO;
-    self.thumbView.alpha = 0;
-    self.titleLabel.alpha = 0;
-    self.artistLabel.alpha = 0;
+    // Native chrome fades back in place on the same timeline; the
+    // native cover/title/artist stay hidden until the landing swap.
+    YTMUBeginShowHostChromeForLyrics(self);
     NSArray<UIView *> *chrome = [self ytmu_chromeViews];
-    [UIView animateWithDuration:.25 delay:0
-        options:UIViewAnimationOptionCurveEaseInOut |
-                UIViewAnimationOptionAllowUserInteraction |
-                UIViewAnimationOptionBeginFromCurrentState
-        animations:^{ for (UIView *v in chrome) v.alpha = 0; }
-        completion:nil];
-    if (coverImage && !CGRectIsEmpty(coverFrame) && !CGRectIsEmpty(thumbRect)) {
-        UIImageView *snap = [[UIImageView alloc]
-            initWithImage:YTMUSquareArtImage(coverImage)];
-        snap.contentMode = UIViewContentModeScaleAspectFill;
-        snap.clipsToBounds = YES;
-        snap.userInteractionEnabled = NO;
-        snap.tag = 8911;
-        snap.layer.cornerRadius = 7;
-        snap.layer.cornerCurve = kCACornerCurveContinuous;
-        snap.backgroundColor = [UIColor clearColor];
-        snap.frame = thumbRect;
-        [host addSubview:snap];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                     (int64_t)(1.2 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            [snap removeFromSuperview];
-        });
-        [UIView animateWithDuration:.38 delay:0
-            options:UIViewAnimationOptionCurveEaseInOut |
-                    UIViewAnimationOptionAllowUserInteraction |
-                    UIViewAnimationOptionBeginFromCurrentState
-            animations:^{
-                snap.frame = coverFrame;
-                snap.layer.cornerRadius = 12;
-            } completion:nil];
-    }
-    // Fly the NATIVE text back to the native frame: landing then
-    // restores the native label in the same frame the snapshot is
-    // removed, with no text swap at the handoff.
-    UILabel *titleSnap = YTMUMakeHeaderSnapshot(self.titleLabel,
-        state[@"nativeTitleText"] ?: self.titleLabel.text,
-        titleFinal, titleFinal, 1, 8913, host);
-    YTMUAnimateHeaderSnapshot(titleSnap, titleNative, titleScale);
-    UILabel *artistSnap = YTMUMakeHeaderSnapshot(self.artistLabel,
-        state[@"nativeArtistText"] ?: self.artistLabel.text,
-        artistFinal, artistFinal, 1, 8914, host);
-    YTMUAnimateHeaderSnapshot(artistSnap, artistNative, artistScale);
-    UIVisualEffectView *lyricsBlur = [[UIVisualEffectView alloc]
-        initWithEffect:nil];
-    lyricsBlur.frame = self.tableView.frame;
-    lyricsBlur.autoresizingMask =
-        UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    lyricsBlur.userInteractionEnabled = NO;
-    [self addSubview:lyricsBlur];
     __weak typeof(self) weakSelf = self;
-    [UIView animateWithDuration:.3 delay:0
-        options:UIViewAnimationOptionCurveEaseInOut |
-                UIViewAnimationOptionAllowUserInteraction |
-                UIViewAnimationOptionBeginFromCurrentState
-        animations:^{
-            weakSelf.tableView.alpha = 0;
-            weakSelf.emptyLabel.alpha = 0;
-            weakSelf.tableView.transform = CGAffineTransformConcat(
-                CGAffineTransformMakeScale(.98, .98),
-                CGAffineTransformMakeTranslation(0, 12));
-            lyricsBlur.effect =
-                [UIBlurEffect effectWithStyle:UIBlurEffectStyleRegular];
-        } completion:nil];
     [UIView animateWithDuration:.38 delay:0
         options:UIViewAnimationOptionCurveEaseInOut |
                 UIViewAnimationOptionAllowUserInteraction |
                 UIViewAnimationOptionBeginFromCurrentState
         animations:^{
+            if (travelCover) {
+                weakSelf.thumbView.frame = coverInSelf;
+                weakSelf.thumbView.layer.cornerRadius = 12;
+            } else {
+                weakSelf.thumbView.alpha = 0;
+            }
+            if (travelTitle)
+                [weakSelf ytmu_placeLabel:weakSelf.titleLabel
+                            onNativeFrame:titleNative scale:titleScale];
+            else
+                weakSelf.titleLabel.alpha = 0;
+            if (travelArtist)
+                [weakSelf ytmu_placeLabel:weakSelf.artistLabel
+                            onNativeFrame:artistNative scale:artistScale];
+            else
+                weakSelf.artistLabel.alpha = 0;
             for (UIView *v in [weakSelf ytmu_backdropViews]) v.alpha = 0;
-        } completion:^(__unused BOOL f) {
+            weakSelf.tableView.alpha = 0;
+            weakSelf.emptyLabel.alpha = 0;
+            weakSelf.tableView.transform = CGAffineTransformConcat(
+                CGAffineTransformMakeScale(.98, .98),
+                CGAffineTransformMakeTranslation(0, 12));
+            for (UIView *v in chrome) {
+                v.alpha = 0;
+                v.transform = CGAffineTransformMakeTranslation(0, 28);
+            }
+            YTMUSetHostChromeAlphaFraction(weakSelf, 1);
+        } completion:^(__unused BOOL finished) {
             NSMutableDictionary *st = YTMUMorphState(weakSelf, NO);
             if (weakSelf && [st[@"morphGen"] integerValue] != gen) return;
             detach();
         }];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                 (int64_t)(0.50 * NSEC_PER_SEC)),
+                                 (int64_t)(0.46 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         NSMutableDictionary *st = YTMUMorphState(self, NO);
         if ([st[@"morphGen"] integerValue] == gen) detach();
@@ -5111,8 +5381,8 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
             }
         } @catch (NSException *e) {}
     }
-    // The native labels the morph snapshots stand in for: exact text
-    // the player was showing, no scrape needed.
+    // The native labels the real header labels travelled from: exact
+    // text the player was showing, no scrape needed.
     if (!title.length && !YTMUIsMetadataJunkText(self.seedTitle) &&
         !YTMUHeaderTextIsLyricLine(self.lyrics, self.seedTitle))
         title = self.seedTitle;
@@ -5160,24 +5430,20 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
             return;
         }
     }
+    // The real thumbView is the travelling cover, so artwork arrival
+    // mid-morph updates it (and the close morph's recorded image)
+    // in place -- landing never swaps wrong art for correct art.
     YTMUSetThumbnailImage(self.thumbView, img);
-    // Mid-morph artwork arrival: the flying snapshot, the thumbnail it
-    // lands on and the close morph's cover must be the same image, or
-    // landing swaps wrong art for correct art in one frame.
     NSMutableDictionary *morphState = YTMUMorphState(self, NO);
     if (morphState) morphState[@"coverImage"] = img;
-    if (self.tag == 8902 && self.superview) {
-        UIView *snap = [self.superview viewWithTag:8911];
-        if ([snap isKindOfClass:[UIImageView class]])
-            ((UIImageView *)snap).image = YTMUSquareArtImage(img);
-    }
     [UIView transitionWithView:self.artworkImageView duration:0.4
         options:UIViewAnimationOptionTransitionCrossDissolve
         animations:^{ self.artworkImageView.image = img; } completion:nil];
     self.artworkVideoID = videoID;
     if (YTMUProbeArtworkBrightness(img)) {
-        self.backgroundColor = self.opaque ? YTMUBgBaseColor(self)
-                                           : [UIColor clearColor];
+        if (!self.morphing)
+            self.backgroundColor = self.opaque ? YTMUBgBaseColor(self)
+                                               : [UIColor clearColor];
         self.blurView.effect =
             [UIBlurEffect effectWithStyle:YTMUBgBlurStyle(self)];
         self.darkOverlay.backgroundColor = YTMUBgOverlayColor(self);
@@ -5628,18 +5894,18 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
 
 - (void)ytmu_refreshLikeButton {
     if (!self.likeButton) return;
-    if (@available(iOS 13.0, *)) {
-        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration
-            configurationWithPointSize:29 weight:UIImageSymbolWeightMedium];
-        UIImage *img = [[UIImage systemImageNamed:
-            self.liked ? @"checkmark.circle.fill" : @"plus.circle"]
-            imageWithConfiguration:cfg];
-        if (img) [self.likeButton setImage:img forState:UIControlStateNormal];
-    }
-    self.likeButton.tintColor = self.liked
-        ? [UIColor colorWithRed:0.12 green:0.84 blue:0.38 alpha:1.0]
-        : YTMULyricInk(0.9, 0.9, self);
-    self.likeButton.accessibilityLabel = self.liked ? @"Liked" : @"Like";
+    // 24pt glyph in a 40pt button: the old 29pt circle rivalled the
+    // 72pt thumbnail. Liked takes the song accent, not solid green.
+    UIImage *img = YTMUTransportGlyph(
+        self.liked ? @"checkmark.circle.fill" : @"plus.circle", 24);
+    UIColor *tint = self.liked ? YTMUChromeAccent(0.25, self)
+                               : YTMULyricInk(0.97, 0.97, self);
+    YTMUSetButtonGlyph(self.likeButton, img, @"+", tint);
+    if (![self.likeButton.tintColor isEqual:tint])
+        self.likeButton.tintColor = tint;
+    NSString *a11y = self.liked ? @"Liked" : @"Like";
+    if (![self.likeButton.accessibilityLabel isEqualToString:a11y])
+        self.likeButton.accessibilityLabel = a11y;
 }
 - (BOOL)ytmu_persistedLikedForVideo:(NSString *)videoID {
     if (!videoID.length) return NO;
@@ -5953,6 +6219,19 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
 - (void)ytmu_tick {
     if (self.closing || !self.window) return;
     self.tickCount++;
+    // The player layout pass re-asserts its footer row (tag 7360:
+    // quote/cast/queue) visible and frontmost on every pass, which
+    // resurrects it over the merged page as a second bottom row --
+    // two quote icons, two queue icons, cast under the Sing mic.
+    // While the merged page is up and not morphing, keep the real
+    // native footer hidden (value-changed only); close restores it
+    // verbatim from the morph record. Exactly one bottom row set.
+    if (self.opened && !self.morphing && self.superview) {
+        UIView *footer = [self.superview viewWithTag:7360];
+        if (footer && footer != self && !footer.hidden &&
+            ![footer isDescendantOfView:self])
+            footer.hidden = YES;
+    }
     [self ytmu_fpsTick];
     [self ytmu_typewriterStep];
     YTMUUpdateProgressViews(self.progressTrack, self.progressFill,
@@ -5971,8 +6250,8 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
             YTMUIsMetadataJunkText(self.artistLabel.text))
             [self ytmu_updateMetadata];
         YTMURefreshMergedSingButton(self.singButton, self);
-        self.singButton.hidden = !YTMUSingUnlocked();
-        self.singGlass.hidden = self.singButton.hidden;
+        YTMUSetHiddenIfChanged(self.singButton, !YTMUSingUnlocked());
+        YTMUSetHiddenIfChanged(self.singGlass, self.singButton.hidden);
         [self ytmu_refreshTapticButton];
         [self ytmu_refreshProviderLabel];
     }
@@ -6221,6 +6500,18 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
                          self.currentIndex, YES);
 }
 
+- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    // Keep the bottom fade mask pinned to the visible bounds: a
+    // scroll view's layer bounds origin is its contentOffset, so an
+    // unpinned mask would scroll away with the content.
+    if (scrollView == self.tableView &&
+        !CGRectEqualToRect(self.tableFadeMask.frame, scrollView.bounds)) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        self.tableFadeMask.frame = scrollView.bounds;
+        [CATransaction commit];
+    }
+}
 - (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
     if (scrollView != self.tableView) return;
     self.userScrolledLyrics = YES;
@@ -10733,6 +11024,16 @@ static void YTMUOpenMergedLyricsInPlayer(UIViewController *fromVC) {
         sendDebugLog(@"[WARN] merged lyrics: no host view at all, giving up");
         return;
     }
+    // Rapid reopen during the close morph: close cleared the global,
+    // so find the closing surface in the host and land it instantly
+    // first. Otherwise the new surface records native chrome in its
+    // mid-fade/hidden state and restores that wrong state on close,
+    // and two merged pages overlap for the rest of the timeline.
+    for (UIView *sub in [host.subviews copy]) {
+        if ([sub isKindOfClass:[YTMUMergedLyricsView class]] &&
+            ((YTMUMergedLyricsView *)sub).ytmu_isClosing)
+            [(YTMUMergedLyricsView *)sub ytmu_forceDetach];
+    }
     // Resolve the shared elements BEFORE our page enters the hierarchy:
     // the native cover and the title/artist labels under it. Searching
     // after adding the page could match our own backdrop image view
@@ -10754,7 +11055,7 @@ static void YTMUOpenMergedLyricsInPlayer(UIViewController *fromVC) {
         while (stack.count && visits++ < 6000) {
             UIView *u = stack.lastObject; [stack removeLastObject];
             if (u.tag == 7317 || u.tag == 7319 || u.tag == 7331 ||
-                u.tag == 7333 || u.tag == 9998 || u.tag == 8911) continue;
+                u.tag == 7333 || u.tag == 9998) continue;
             if ([u isKindOfClass:UIImageView.class] &&
                 ((UIImageView *)u).image && !u.hidden && u.alpha > 0.05) {
                 CGRect r = [u convertRect:u.bounds toView:host];
