@@ -120,9 +120,15 @@ static void YTMUCleanMiniPlayerTree(UIView *root, CGFloat compactWidth) {
         if (ytImageClass && [view isKindOfClass:ytImageClass]) {
             CGFloat width = CGRectGetWidth(view.bounds);
             if (width >= 38.0 && width <= 56.0) {
-                view.layer.cornerRadius = 12.0;
+                // 7pt rounded square, matching V2: 12pt on a ~40x27 mount
+                // is a pill/circle crop that cuts the cover.
+                view.layer.cornerRadius = 7.0;
                 view.layer.cornerCurve = kCACornerCurveContinuous;
                 view.layer.masksToBounds = YES;
+                if ([view isKindOfClass:[UIImageView class]]) {
+                    ((UIImageView *)view).contentMode = UIViewContentModeScaleAspectFill;
+                    view.clipsToBounds = YES;
+                }
                 view.layer.borderWidth = 0.5;
                 view.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
             }

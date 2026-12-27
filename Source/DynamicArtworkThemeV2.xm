@@ -169,8 +169,39 @@ static void YTMUPublishTheme(UIImage *image, NSInteger sourceRank) {
             [[NSNotificationCenter defaultCenter] postNotificationName:YTMUThemeChanged object:nil]; });
     });
 }
+// The last host the player backdrop was painted on, and its VC, weakly:
+// the whole-app hook below uses them to take the stack down if the player
+// stopped being visible without a layout/disappear pass of its own (the
+// minimize-to-mini path does not reliably deliver either).
+static __weak UIView *YTMUPaintedHost;
+static __weak UIViewController *YTMUPaintedNPVC;
+
+static void YTMURemoveTheme(UIView *host) {
+    if (!host) return;
+    CAGradientLayer *gradient = objc_getAssociatedObject(host, kThemeGradient);
+    if (gradient) {
+        [gradient removeFromSuperlayer];
+        objc_setAssociatedObject(host, kThemeGradient, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    YTMULGRemoveArtworkBackdrop(host);
+    if (YTMUPaintedHost == host) { YTMUPaintedHost = nil; YTMUPaintedNPVC = nil; }
+}
+
 static void YTMUApplyTheme(UIView *host, BOOL wholeApp) {
-    if (!YTMUThemePref(wholeApp ? @"wholeAppSongThemeEnabled" : @"playerSongThemeEnabled")) return;
+    if (wholeApp) {
+        // NEVER paint the opaque artwork stack on the browse/content host.
+        // That was the all-tabs-blank bug: the stack sits in a shared
+        // container, tab child views get inserted at index 0 UNDER it,
+        // and the full-bleed artwork+blur+tint+wash then covers every
+        // tab solid (mini player + tab bar, added later, stayed visible)
+        // while eating touches. The whole-app song tint survives as the
+        // translucent wash HomeLiquidGlassV2 paints INSIDE the browse
+        // container, behind its scroll view. This hook is now cleanup:
+        // strip any stack an earlier pass left on this host.
+        YTMURemoveTheme(host);
+        return;
+    }
+    if (!YTMUThemePref(@"playerSongThemeEnabled")) { YTMURemoveTheme(host); return; }
     CAGradientLayer *gradient = objc_getAssociatedObject(host,kThemeGradient);
     if (!gradient) { gradient=[CAGradientLayer layer]; [host.layer insertSublayer:gradient atIndex:0];
         objc_setAssociatedObject(host,kThemeGradient,gradient,OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
@@ -286,8 +317,53 @@ static void YTMUClearPlayerHost(UIView *root, NSInteger depth) {
         YTMUClearPlayerHost(v, depth + 1);
     }
 }
+// Is this view actually on screen as a player surface right now? Layout
+// alone is not evidence: NPVC lays out while minimized to the mini bar,
+// parked offscreen, and under a hidden/transparent ancestor, and painting
+// the opaque stack then leaves it covering browse (the watch host stays
+// in the hierarchy above the tabs). Require a window, a visible ancestor
+// chain, and a substantial on-screen rect.
+static BOOL YTMUViewOnScreen(UIView *view, CGFloat minHeight) {
+    if (!view || !view.window) return NO;
+    for (UIView *v = view; v; v = v.superview) {
+        if (v.hidden || v.alpha < 0.05) return NO;
+    }
+    CGRect r = [view convertRect:view.bounds toView:nil];
+    CGRect hit = CGRectIntersection(r, view.window.bounds);
+    return CGRectGetWidth(hit) >= 300.0 && CGRectGetHeight(hit) >= minHeight;
+}
+static UIView *YTMUPlayerHost(UIViewController *vc) {
+    UIView *host = vc.view;
+    @try {
+        id parent = [vc valueForKey:@"parentViewController"];
+        if (parent && [parent respondsToSelector:@selector(view)]) {
+            UIView *pv = [parent valueForKey:@"view"];
+            if ([pv isKindOfClass:[UIView class]] && CGRectGetWidth(pv.bounds) >= 300) host = pv;
+        }
+    } @catch (NSException *e) { host = vc.view; }
+    return host;
+}
 @interface YTMNowPlayingViewController:UIViewController@end
 %hook YTMNowPlayingViewController
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    // A modal over the player took the backdrop down in viewWillDisappear;
+    // force a layout pass so it repaints on return even at unchanged bounds.
+    [self.view setNeedsLayout];
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    %orig;
+    // Restore the host before the player surface goes away: the stack must
+    // never outlive the player and cover the tabs underneath.
+    YTMURemoveTheme(YTMUPaintedHost);
+    YTMURemoveTheme(YTMUPlayerHost(self));
+    YTMURemoveTheme(self.view);
+}
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    YTMURemoveTheme(YTMUPaintedHost);
+    YTMURemoveTheme(self.view);
+}
 - (void)viewDidLayoutSubviews {
     %orig;
     if (CGRectGetWidth(self.view.bounds) < 300) return;
@@ -298,23 +374,43 @@ static void YTMUClearPlayerHost(UIView *root, NSInteger depth) {
     // header, carousel and controls, and clear the strip's own fill so
     // it cannot cover the backdrop it now floats on. Falls back to
     // self.view when there is no usable parent (early layout).
-    UIView *host = self.view;
-    @try {
-        id parent = [self valueForKey:@"parentViewController"];
-        if (parent && [parent respondsToSelector:@selector(view)]) {
-            UIView *pv = [parent valueForKey:@"view"];
-            if ([pv isKindOfClass:[UIView class]] && CGRectGetWidth(pv.bounds) >= 300) host = pv;
-        }
-    } @catch (NSException *e) { host = self.view; }
+    UIView *host = YTMUPlayerHost(self);
+    // Only while the player is genuinely presented: the strip on screen
+    // AND the host a full player surface (not shrunk to the mini rect or
+    // parked). Otherwise take the stack down instead of painting it over
+    // browse. During present/dismiss animations this flips as the surface
+    // settles; layout runs throughout, so the final state is correct.
+    if (!YTMUViewOnScreen(self.view, 80.0) ||
+        (host != self.view && !YTMUViewOnScreen(host, 320.0))) {
+        YTMURemoveTheme(host);
+        if (YTMUPaintedHost && YTMUPaintedHost != host) YTMURemoveTheme(YTMUPaintedHost);
+        return;
+    }
     if (host != self.view) {
         self.view.backgroundColor = UIColor.clearColor;
         self.view.opaque = NO;
         YTMUClearPlayerHost(host, 0);
     }
     YTMUApplyTheme(host, NO);
+    if (YTMUThemePref(@"playerSongThemeEnabled")) {
+        YTMUPaintedHost = host;
+        YTMUPaintedNPVC = self;
+    }
 }
 %end
 @interface YTMContentViewController:UIViewController@end
 %hook YTMContentViewController
-- (void)viewDidLayoutSubviews { %orig; YTMUApplyTheme(self.view,YES); }
+- (void)viewDidLayoutSubviews {
+    %orig;
+    // Cleanup only (see YTMUApplyTheme wholeApp): no opaque stack on the
+    // browse host, ever.
+    YTMUApplyTheme(self.view, YES);
+    // Belt and braces for the minimize path: if the painted player is no
+    // longer on screen but its stack is still up, take it down here --
+    // this layout runs on tab switches even when NPVC gets no pass.
+    if (YTMUPaintedHost && YTMUPaintedNPVC &&
+        !YTMUViewOnScreen(YTMUPaintedNPVC.view, 80.0)) {
+        YTMURemoveTheme(YTMUPaintedHost);
+    }
+}
 %end

@@ -147,22 +147,40 @@ static inline void YTMULGApplyDither(UIView *host, UIView *backgroundView, CGFlo
         // didChangeSubviewIndexPath + setNeedsLayout on the host; this helper
         // runs from layoutSubviews (the search box calls it every pass), so an
         // unconditional insert re-triggered layout every pass and made the
-        // host churn against its own hook.
+        // host churn against its own hook. "Wrong" is not just below the
+        // background: if the host's real content was inserted at index 0
+        // after us (container VCs do exactly that on tab switches), the
+        // texture can end up ABOVE that content, so anything other than
+        // directly-above-the-background gets put back -- once, then stable.
         NSUInteger ti = [host.subviews indexOfObject:texture];
         NSUInteger bi = [host.subviews indexOfObject:backgroundView];
-        if (ti != NSNotFound && bi != NSNotFound && ti < bi) {
+        if (ti != NSNotFound && bi != NSNotFound && ti != bi + 1) {
             [host insertSubview:texture aboveSubview:backgroundView];
         }
     }
 }
 
+// Shared by apply/remove below: a function-local static in each would be
+// two different keys and removal would never find the stack.
+static inline const void *YTMULGBackdropKey(void) {
+    static char key;
+    return &key;
+}
+
 static inline void YTMULGApplyArtworkBackdrop(UIView *host, CGFloat overlayAlpha, UIBlurEffectStyle blurStyle) {
     if (!host) return;
-    static char key;
-    NSMutableDictionary *views = objc_getAssociatedObject(host, &key);
+    const void *key = YTMULGBackdropKey();
+    NSMutableDictionary *views = objc_getAssociatedObject(host, key);
     if (!views) {
         UIImageView *artwork = [[UIImageView alloc] initWithFrame:host.bounds];
         artwork.tag = 7319;
+        // NEVER intercept touches: this is a full-bleed image view, and
+        // UIImageView defaults to userInteractionEnabled=YES. When the
+        // stack ended up above browse content (child views inserted at
+        // index 0 under it), it ate every touch app-wide -- tabs blank,
+        // search keyboard up but typing dead. Blur/tint/wash already opt
+        // out; the artwork was the one that didn't.
+        artwork.userInteractionEnabled = NO;
         artwork.contentMode = UIViewContentModeScaleAspectFill;
         artwork.clipsToBounds = YES;
         artwork.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -178,7 +196,7 @@ static inline void YTMULGApplyArtworkBackdrop(UIView *host, CGFloat overlayAlpha
         wash.userInteractionEnabled = NO;
         wash.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         views = [@{@"artwork": artwork, @"blur": blur, @"tint": tint, @"wash": wash, @"blurStyle": @(blurStyle)} mutableCopy];
-        objc_setAssociatedObject(host, &key, views, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(host, key, views, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     UIImageView *artwork = views[@"artwork"];
     UIVisualEffectView *blur = views[@"blur"];
@@ -205,12 +223,46 @@ static inline void YTMULGApplyArtworkBackdrop(UIView *host, CGFloat overlayAlpha
     tint.backgroundColor = mean ? [mean colorWithAlphaComponent:.34] : UIColor.clearColor;
     wash.frame = host.bounds;
     wash.backgroundColor = [(YTMULightThemeActive() ? UIColor.whiteColor : UIColor.blackColor) colorWithAlphaComponent:overlayAlpha];
-    if (artwork.superview != host) [host insertSubview:artwork atIndex:0];
-    [host insertSubview:blur aboveSubview:artwork];
-    [host insertSubview:tint aboveSubview:blur];
-    [host insertSubview:wash aboveSubview:tint];
+    artwork.userInteractionEnabled = NO;
+    blur.userInteractionEnabled = NO;
+    tint.userInteractionEnabled = NO;
+    wash.userInteractionEnabled = NO;
+    // Re-assert BACKMOST every call, in reverse stack order. insertSubview
+    // atIndex:0 / aboveSubview: only guarantees position at insert time:
+    // a container that later inserts its real content at index 0 (tab
+    // switches do this) puts that content UNDER an already-created
+    // backdrop, which then covers it solid. Sending the whole stack to
+    // the back on every apply keeps it behind whatever the host owns.
+    for (UIView *layer in @[wash, tint, blur, artwork]) {
+        if (layer.superview != host) [host insertSubview:layer atIndex:0];
+        else [host sendSubviewToBack:layer];
+    }
     host.backgroundColor = YTMULightThemeActive() ? UIColor.systemBackgroundColor : UIColor.blackColor;
     YTMULGApplyDither(host, wash, .48);
+}
+
+// Take the backdrop stack back out of a host (player minimized/dismissed,
+// theme toggled off, or a host that must never carry it). Without this the
+// opaque stack outlives the player surface it was painted for and covers
+// whatever the host shows next. Direct subviews only for the dither
+// (tag 7318): nested views elsewhere reuse backdrop tags (the player
+// field's image is 7319) and must not be touched.
+static inline void YTMULGRemoveArtworkBackdrop(UIView *host) {
+    if (!host) return;
+    const void *key = YTMULGBackdropKey();
+    NSMutableDictionary *views = objc_getAssociatedObject(host, key);
+    if (views) {
+        for (NSString *name in @[@"artwork", @"blur", @"tint", @"wash"]) {
+            UIView *layer = views[name];
+            if (layer.superview == host) [layer removeFromSuperview];
+        }
+        objc_setAssociatedObject(host, key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    for (UIView *sub in [host.subviews copy]) {
+        if (sub.tag == 7318) [sub removeFromSuperview];
+    }
+    host.backgroundColor = UIColor.clearColor;
+    host.opaque = NO;
 }
 
 #endif

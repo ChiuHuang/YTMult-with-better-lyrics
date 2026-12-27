@@ -103,6 +103,17 @@ static void YTMUMiniTree(UIView *root){
                         CGFloat scale=MIN(1,40.0/MAX(1,w));
                         v.transform=CGAffineTransformMakeScale(scale,scale);
                         v.layer.cornerRadius=7.0/scale;
+                        // The LOADED image carries YT's own circular crop
+                        // (radius = half its width); reshaping only the
+                        // mount left the cover itself a disc cutting the
+                        // artwork. Rounded square on the image too, radius
+                        // compensated for the mount scale like the mount's.
+                        loaded.contentMode=UIViewContentModeScaleAspectFill;
+                        loaded.clipsToBounds=YES;
+                        loaded.layer.cornerRadius=7.0/scale;
+                        loaded.layer.cornerCurve=kCACornerCurveContinuous;
+                        loaded.layer.masksToBounds=YES;
+                        if (loaded.superview==v) loaded.frame=v.bounds;
                     } else {
                         // The mount itself IS the clip (dump: 48x27 at
                         // 16,18.5 inside the 64pt bar, its loaded image
@@ -124,10 +135,15 @@ static void YTMUMiniTree(UIView *root){
                         v.layer.masksToBounds=YES;
                         loaded.contentMode=UIViewContentModeScaleAspectFill;
                         loaded.clipsToBounds=YES;
-                        loaded.frame=v.bounds;
+                        // Frame in the LOADED view's superview coordinates:
+                        // v.bounds is only correct when it is a direct
+                        // child; the old code assigned bounds first and
+                        // then converted that wrong rect.
+                        loaded.frame=(loaded.superview==v)?v.bounds
+                            :[v convertRect:v.bounds toView:loaded.superview];
                         loaded.layer.cornerRadius=7.0;
                         loaded.layer.cornerCurve=kCACornerCurveContinuous;
-                        if (loaded.superview!=v) loaded.frame=[v convertRect:loaded.frame fromView:loaded.superview];
+                        loaded.layer.masksToBounds=YES;
                     }
                     v.layer.cornerCurve=kCACornerCurveContinuous;
                     v.layer.masksToBounds=YES;
@@ -196,22 +212,75 @@ static void YTMUMiniTopVisibility(UIView *v){
 static void YTMUMiniClampLabels(UIView *host){
     // Title/artist labels: cap the width before the cast/pause buttons so a
     // long Japanese title truncates inside the bar instead of running under
-    // the controls (Build 503 screenshot).
+    // the controls (Build 503 screenshot), AND fit the stack vertically
+    // inside the bar: the artist line sat below the bar's bottom edge,
+    // where the tab bar (above the mini bar in z) clipped it. The bar does
+    // not clip (clipsToBounds=NO for the shadow), so nothing else stopped
+    // the label drawing into the tab bar's rect.
     CGFloat limit = CGRectGetWidth(host.bounds) - 120;
     if (limit < 100) return;
+    NSMutableArray<UILabel *> *labels = [NSMutableArray array];
     NSMutableArray *stack = [NSMutableArray arrayWithObject:host];
     while (stack.count) {
         UIView *u = stack.lastObject;
         [stack removeLastObject];
         if ([u isKindOfClass:[UILabel class]]) {
             UILabel *l = (UILabel *)u;
-            if (l.text.length && CGRectGetMaxX(l.frame) > limit) {
-                l.frame = CGRectMake(CGRectGetMinX(l.frame), CGRectGetMinY(l.frame),
-                                     limit - CGRectGetMinX(l.frame), CGRectGetHeight(l.frame));
-                l.lineBreakMode = NSLineBreakByTruncatingTail;
+            // Wide text labels only: transport glyphs/button labels keep
+            // YT's geometry.
+            BOOL inControl = NO;
+            for (UIView *a = l.superview; a && a != host; a = a.superview) {
+                if ([a isKindOfClass:[UIControl class]]) { inControl = YES; break; }
+            }
+            if (!inControl && l.text.length && CGRectGetWidth(l.bounds) >= 60.0) {
+                [labels addObject:l];
+                // Frame is in superview coordinates; measure in host
+                // coordinates (labels nest inside the swipe pages).
+                CGRect inHost = [l convertRect:l.bounds toView:host];
+                if (CGRectGetMaxX(inHost) > limit) {
+                    CGFloat shrink = CGRectGetMaxX(inHost) - limit;
+                    l.frame = CGRectMake(CGRectGetMinX(l.frame), CGRectGetMinY(l.frame),
+                                         MAX(40.0, CGRectGetWidth(l.frame) - shrink),
+                                         CGRectGetHeight(l.frame));
+                    l.lineBreakMode = NSLineBreakByTruncatingTail;
+                }
             }
         }
         [stack addObjectsFromArray:u.subviews];
+    }
+    if (!labels.count) return;
+    // Glass dish is inset 4pt, scrubber takes the bottom 2pt: keep text
+    // inside [6, height-8].
+    CGFloat topLimit = 6.0;
+    CGFloat bottomLimit = CGRectGetHeight(host.bounds) - 8.0;
+    if (bottomLimit <= topLimit) return;
+    CGFloat minY = CGFLOAT_MAX, maxY = 0;
+    for (UILabel *l in labels) {
+        CGRect inHost = [l convertRect:l.bounds toView:host];
+        minY = MIN(minY, CGRectGetMinY(inHost));
+        maxY = MAX(maxY, CGRectGetMaxY(inHost));
+    }
+    CGFloat shift = 0;
+    if (maxY > bottomLimit) shift = MIN(maxY - bottomLimit, MAX(0.0, minY - topLimit));
+    if (shift > 0.5) {
+        for (UILabel *l in labels) {
+            CGRect f = l.frame;
+            f.origin.y -= shift;
+            l.frame = f;
+        }
+        maxY -= shift;
+    }
+    // Stack still taller than the bar: shrink the lowest label(s) to fit
+    // rather than letting them run under the tab bar.
+    if (maxY > bottomLimit) {
+        for (UILabel *l in labels) {
+            CGRect inHost = [l convertRect:l.bounds toView:host];
+            if (CGRectGetMaxY(inHost) <= bottomLimit) continue;
+            CGFloat excess = CGRectGetMaxY(inHost) - bottomLimit;
+            CGRect f = l.frame;
+            f.size.height = MAX(12.0, CGRectGetHeight(f) - excess);
+            l.frame = f;
+        }
     }
 }
 %hook YTMMiniPlayerView

@@ -18,6 +18,9 @@ static char kGlassKey;
 static char kAnimatedKey;
 static char kFieldKey;
 static char kGlyphKey;
+static char kGlyphSymKey;
+static char kStockGlyphKey;
+static char kTransportRoleKey;
 static char kSpectrumKey;
 static char kSpectrumLinkKey;
 static char kVolumeKey;
@@ -78,7 +81,45 @@ static void ApplyDrop(UIView*v,CGFloat opacity,CGFloat radius,CGFloat dy){
     v.layer.shadowColor=UIColor.blackColor.CGColor;v.layer.shadowOpacity=opacity;v.layer.shadowRadius=radius;v.layer.shadowOffset=CGSizeMake(0,dy);
 }
 static BOOL IsButton(UIView*v){return [v isKindOfClass:UIButton.class]||[NSStringFromClass(v.class) containsString:@"Button"];}
-static BOOL IsPlay(UIView*v){NSString*s=[NSString stringWithFormat:@"%@ %@",v.accessibilityLabel?:@"",v.accessibilityIdentifier?:@""].lowercaseString;return [s containsString:@"play"]||[s containsString:@"pause"];}
+static NSString *YTMUTransportLabel(UIView*v){
+    return [NSString stringWithFormat:@"%@ %@",v.accessibilityLabel?:@"",v.accessibilityIdentifier?:@""].lowercaseString;
+}
+static BOOL IsPlay(UIView*v){NSString*s=YTMUTransportLabel(v);return [s containsString:@"play"]||[s containsString:@"pause"];}
+// Transport roles. ONE assignment, made by the controls view (which sees
+// the whole row), stored on each button; the per-button MDC hooks only
+// re-apply the stored role. The five-glyph row (play / rewind / play /
+// fast-forward / play) came from the MDCButton hook re-deriving the role
+// per button: its size clause (min dimension >= 64) had NO shuffle/repeat
+// exclusion, so the wide edge buttons classified as play, and its label
+// clause trusted "play" -- a substring shuffle ("shuffle play") and
+// repeat ("repeat playlist") both carry. Worse, a nil symbol never
+// restored the stock glyph, so one misclassification stuck for the life
+// of the button. Role guessing from size/label is therefore gone: only
+// the row-level pass (floating class, then largest non-aux, neighbours
+// for prev/next) may call a button play.
+typedef NS_ENUM(NSInteger, YTMUTransportRole) {
+    YTMUTransportRoleUnknown = 0,
+    YTMUTransportRoleAux,   // shuffle / repeat: stock glyph + state ink stay
+    YTMUTransportRolePrev,
+    YTMUTransportRolePlay,
+    YTMUTransportRoleNext,
+};
+static YTMUTransportRole YTMUStoredRole(UIView*v){
+    return (YTMUTransportRole)[objc_getAssociatedObject(v,&kTransportRoleKey) integerValue];
+}
+static BOOL YTMUIsAuxTransport(UIView*v){
+    NSString *cls=NSStringFromClass(v.class);
+    if([cls containsString:@"Shuffle"]||[cls containsString:@"Loop"]||[cls containsString:@"Repeat"])return YES;
+    NSString *s=YTMUTransportLabel(v);
+    return [s containsString:@"shuffle"]||[s containsString:@"repeat"]||[s containsString:@"loop"]
+        ||[s containsString:@"隨機"]||[s containsString:@"随机"]
+        ||[s containsString:@"循環"]||[s containsString:@"循环"]
+        ||[s containsString:@"重複"]||[s containsString:@"重复"];
+}
+static BOOL YTMUIsPausedLabel(UIView*v){
+    NSString *s=YTMUTransportLabel(v);
+    return [s containsString:@"pause"]||[s containsString:@"暫停"]||[s containsString:@"暂停"];
+}
 // Bare-glyph transport, applied at the BUTTON level. Styling from the
 // controls view's layoutSubviews lost to the buttons themselves: they are
 // MDCButtons (play is the floating variant), and MDC/YT repaint the filled
@@ -90,12 +131,37 @@ static BOOL IsPlay(UIView*v){NSString*s=[NSString stringWithFormat:@"%@ %@",v.ac
 // song-accent tint is exactly what clashed, and the sampled mean's hue is
 // not reliable enough to ink the primary controls. Play glyph 44pt, skip
 // 32pt per the settled design; button frames (hit areas) are untouched.
-static void YTMUBareTransport(UIView *v, BOOL play, NSString *sym){
+// Prev/next are backward.end/forward.end (bar + triangle = track skip);
+// plain backward/forward.fill are the double-triangle seek glyphs the
+// device video showed.
+static void YTMUBareTransport(UIView *v, YTMUTransportRole role){
     UIVisualEffectView *g=objc_getAssociatedObject(v,kGlass);
     if(g)g.hidden=YES;
     v.backgroundColor=UIColor.clearColor;
     v.layer.backgroundColor=UIColor.clearColor.CGColor;
     v.layer.borderWidth=0;
+    if(role==YTMUTransportRoleAux||role==YTMUTransportRoleUnknown){
+        // Shuffle/repeat keep their own icons AND their on/off ink: no
+        // tint/ink forcing, no shape-layer clearing (the repeat-one
+        // badge / selected dot may live there). The one repair owed is
+        // undoing a glyph WE injected under an earlier misread role:
+        // restore the stock image saved before that injection, once,
+        // then forget both so YT's own state swaps pass through.
+        if([v isKindOfClass:[UIButton class]]){
+            UIButton *b=(UIButton *)v;
+            UIImage *injected=objc_getAssociatedObject(v,&kGlyphKey);
+            if(injected&&b.currentImage==injected){
+                UIImage *stock=objc_getAssociatedObject(v,&kStockGlyphKey);
+                [b setImage:stock forState:UIControlStateNormal];
+                [b setImage:stock forState:UIControlStateHighlighted];
+                [b setImage:stock forState:UIControlStateSelected];
+                objc_setAssociatedObject(v,&kGlyphKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(v,&kGlyphSymKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(v,&kStockGlyphKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+        return;
+    }
     v.tintColor=UIColor.whiteColor;
     if([v respondsToSelector:@selector(setInkColor:)])
         ((void (*)(id,SEL,id))objc_msgSend)(v,@selector(setInkColor:),UIColor.whiteColor);
@@ -118,12 +184,24 @@ static void YTMUBareTransport(UIView *v, BOOL play, NSString *sym){
             }
         }
     }
-    if(sym.length&&[v isKindOfClass:[UIButton class]]){
+    if([v isKindOfClass:[UIButton class]]){
         UIButton *b=(UIButton *)v;
+        BOOL play=(role==YTMUTransportRolePlay);
+        NSString *sym=play?(YTMUIsPausedLabel(v)?@"pause.fill":@"play.fill")
+            :(role==YTMUTransportRolePrev?@"backward.end.fill":@"forward.end.fill");
         UIImage *stored=objc_getAssociatedObject(v,&kGlyphKey);
-        if(b.currentImage!=stored){
+        NSString *storedSym=objc_getAssociatedObject(v,&kGlyphSymKey);
+        // Replace when YT repainted its stock glyph over ours
+        // (currentImage != stored) OR when the wanted symbol changed
+        // under our own glyph (play<->pause label flip with no repaint:
+        // currentImage == stored, so the old check alone stuck).
+        if(b.currentImage!=stored||![sym isEqualToString:storedSym]){
+            if(b.currentImage&&b.currentImage!=stored)
+                objc_setAssociatedObject(v,&kStockGlyphKey,b.currentImage,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             UIImageSymbolConfiguration *cfg=[UIImageSymbolConfiguration configurationWithFont:[UIFont systemFontOfSize:(play?44.:32.) weight:UIFontWeightRegular]];
-            UIImage *img=[[UIImage systemImageNamed:sym withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            UIImage *img=[[UIImage systemImageNamed:sym withConfiguration:cfg]
+                ?: [UIImage systemImageNamed:(role==YTMUTransportRolePrev?@"backward.fill":@"forward.fill") withConfiguration:cfg]
+                imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
             if(img){
                 // All states: a highlighted/selected stock image would
                 // flash the filled-circle glyph back on touch/state swap.
@@ -131,10 +209,13 @@ static void YTMUBareTransport(UIView *v, BOOL play, NSString *sym){
                 [b setImage:img forState:UIControlStateHighlighted];
                 [b setImage:img forState:UIControlStateSelected];
                 objc_setAssociatedObject(v,&kGlyphKey,img,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(v,&kGlyphSymKey,sym,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
         }
         b.imageView.tintColor=UIColor.whiteColor;
         b.imageView.contentMode=UIViewContentModeCenter;
+        b.contentHorizontalAlignment=UIControlContentHorizontalAlignmentCenter;
+        b.contentVerticalAlignment=UIControlContentVerticalAlignmentCenter;
     }
 }
 static BOOL YTMUInPlayerControls(UIView *v){
@@ -672,6 +753,75 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             }
         }
     }
+    // Sing mic (VocalSeparation's bar, anchored top-right of this strip
+    // by its own layout hook): it floated right of the title as a dark
+    // filled disc, the one non-glass, non-bare-glyph control on the page.
+    // Restyle the handle to the header buttons' glass circle with a bare
+    // mic glyph, centre it on the title's centre line, and keep the
+    // title from running underneath it. Frame writes would fight the
+    // bar's own layout hook (hook order is link order, not guaranteed),
+    // so the vertical alignment rides a transform: the bar's centre is
+    // transform-invariant, so the delta is stable whichever hook runs
+    // last, and the expanded panel (height > 50) clears it.
+    {
+        UIView *micBar = nil;
+        for (UIView *v in self.subviews)
+            if ([NSStringFromClass(v.class) isEqualToString:@"YTMUVocalSeparationBar"]) { micBar = v; break; }
+        if (micBar && !micBar.hidden && CGRectGetWidth(self.bounds) >= 300) {
+            UILabel *title = nil;
+            NSMutableArray *tstack = [NSMutableArray arrayWithObject:self];
+            NSInteger tvisits = 0;
+            while (tstack.count && tvisits++ < 2000) {
+                UIView *u = tstack.lastObject; [tstack removeLastObject];
+                if (u == micBar) continue;
+                if ([u isKindOfClass:[UILabel class]] && !u.hidden) {
+                    UILabel *l = (UILabel *)u;
+                    if (l.text.length && l.font.pointSize >= 17 && CGRectGetWidth(l.bounds) >= 80 &&
+                        (!title || l.font.pointSize > title.font.pointSize)) title = l;
+                }
+                [tstack addObjectsFromArray:u.subviews];
+            }
+            UIButton *handle = nil;
+            for (UIView *v in micBar.subviews)
+                if ([v isKindOfClass:[UIButton class]]) { handle = (UIButton *)v; break; }
+            if (handle) {
+                handle.backgroundColor = UIColor.clearColor;
+                handle.layer.borderWidth = .7;
+                handle.layer.borderColor = [UIColor colorWithWhite:1 alpha:.26].CGColor;
+                handle.layer.shadowOpacity = .20;
+                handle.layer.shadowRadius = 8;
+                handle.layer.shadowOffset = CGSizeMake(0, 3);
+                handle.tintColor = UIColor.whiteColor;
+                if (handle.tag != 7364) {
+                    handle.tag = 7364;
+                    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithFont:[UIFont systemFontOfSize:20 weight:UIFontWeightSemibold]];
+                    UIImage *img = [[UIImage systemImageNamed:@"mic" withConfiguration:cfg] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+                    if (img) [handle setImage:img forState:UIControlStateNormal];
+                }
+                ApplyCircle(handle, .26);
+            }
+            if (CGRectGetHeight(micBar.bounds) > 50) {
+                micBar.transform = CGAffineTransformIdentity;
+            } else if (title) {
+                CGRect tr = [title convertRect:title.bounds toView:self];
+                CGFloat dy = CGRectGetMidY(tr) - micBar.center.y;
+                if (fabs(dy) <= 40)
+                    micBar.transform = CGAffineTransformMakeTranslation(0, dy);
+                // Title stops short of the mic instead of sliding under
+                // it (only when the title is a direct subview, so the
+                // frame write is in this view's coordinates).
+                if (title.superview == self) {
+                    CGFloat limit = CGRectGetMinX(micBar.frame) - 10;
+                    if (CGRectGetMaxX(title.frame) > limit && limit > CGRectGetMinX(title.frame) + 80) {
+                        CGRect f = title.frame;
+                        f.size.width = limit - f.origin.x;
+                        title.frame = f;
+                    }
+                }
+            }
+            [self bringSubviewToFront:micBar];
+        }
+    }
     // Volume row (Vitrine): a glass pill holding the system volume slider
     // between the scrubber and the controls. Self-guarding: it appears only
     // when the real frames leave room -- in the existing gap, or by
@@ -722,6 +872,18 @@ static UIView *YTMUFooterFindCast(UIView *root) {
             }
             CGRect tf = [timeC convertRect:timeC.bounds toView:self];
             CGRect cf = [controls convertRect:controls.bounds toView:self];
+            // Seek/transport spacing: the pause glyph's top edge touched
+            // the time row (audit F7/F8). Enforce a minimum 8pt gap by
+            // nudging the controls down, capped so a mid-animation frame
+            // cannot shove the row into the footer; a larger native gap
+            // is left alone (the volume pill below may use it).
+            if (CGRectGetWidth(self.bounds) >= 300 && !timeC.hidden && !controls.hidden) {
+                CGFloat need = CGRectGetMaxY(tf) + 8 - CGRectGetMinY(cf);
+                if (need > 0.5 && need <= 16) {
+                    CGRect f = controls.frame; f.origin.y += need; controls.frame = f;
+                    cf = [controls convertRect:controls.bounds toView:self];
+                }
+            }
             // Free space directly under the controls, from the real layout.
             NSMutableArray *stack2 = [NSMutableArray arrayWithObject:self];
             while (stack2.count) {
@@ -766,48 +928,86 @@ static UIView *YTMUFooterFindCast(UIView *root) {
 @interface YTMPlayerControlsView:UIView@end
 %hook YTMPlayerControlsView
 - (void)layoutSubviews{
-    %orig;if(!PlayerV2()||CGRectGetWidth(self.bounds)<300)return;self.backgroundColor=UIColor.clearColor;
-    // Play/pause is separated from the rest by a brighter edge and a deeper
-    // drop, not by size: the old 1.08x transform was rewritten on every layout
-    // pass (YT animates this button itself, so it fought the tap animation) and
-    // YT already draws it larger than its siblings.
-    // Ink and circle removal live in YTMUBareTransport (neutral white, no
-    // fill): the song-accent ink clashed with the page (teal prev/next on
-    // wine-red), and painting from here alone was overwritten by each
-    // MDCButton's own layout pass anyway -- see the hooks below.
+    %orig;if(!PlayerV2())return;self.backgroundColor=UIColor.clearColor;
+    // This pass is the ONLY role assignment (see YTMUTransportRole): it
+    // sees the whole row, so play/prev/next are picked by position and
+    // class, never by a lone button's size or label. No width gate on
+    // assignment -- the narrower video-overlay controls need roles too;
+    // only the centre-line alignment below is portrait-row cosmetics.
     NSMutableArray<UIView *> *btns = [NSMutableArray array];
     for (UIView *v in self.subviews) { if (!IsButton(v) || v.hidden || CGRectGetWidth(v.bounds) < 34) continue; [btns addObject:v]; }
+    if (btns.count < 3) return;
     [btns sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) { return a.center.x < b.center.x ? NSOrderedAscending : a.center.x > b.center.x ? NSOrderedDescending : NSOrderedSame; }];
-    // Play/pause is the largest button (72pt centre vs 56pt siblings in the
-    // sheet controls, 56 vs 40 in the video overlay). The old first-IsPlay
-    // pick sorted by x, so a shuffle label containing "play" won playBtn and
-    // the real centre button kept its stock glyph.
+    // Play: the floating button when present (that class IS the play
+    // button in this row), else the largest non-aux button (72pt centre
+    // vs 56pt siblings in the sheet controls, 56 vs 40 in the video
+    // overlay), ties broken by the play/pause label. Aux (shuffle/
+    // repeat) is excluded up front -- their labels contain "play".
     UIView *playBtn = nil;
-    CGFloat playSize = -1;
-    for (UIView *v in btns) {
-        NSString *cn = NSStringFromClass(v.class);
-        if ([cn containsString:@"Shuffle"] || [cn containsString:@"Loop"]) continue;
-        CGFloat d = MIN(CGRectGetWidth(v.bounds), CGRectGetHeight(v.bounds));
-        if (d > playSize || (d == playSize && playBtn && IsPlay(v) && !IsPlay(playBtn))) { playSize = d; playBtn = v; }
-    }
-    if (!playBtn) for (UIView *v in btns) if (IsPlay(v)) { playBtn = v; break; }
-    for (UIView *v in btns) {
-        BOOL play = playBtn ? (v == playBtn) : IsPlay(v);
-        ApplyDrop(v, play ? .30 : .10, play ? 15 : 5, play ? 6 : 2);
-        // Vitrine-style glyphs: one consistent SF Symbol set drawn over YT's
-        // own buttons (actions untouched). Play/pause follows YT's label;
-        // prev/next are play's immediate neighbours, so shuffle/repeat
-        // keep their stock glyphs in the five-button rows too.
-        NSString *sym = nil;
-        if (play) {
-            NSString *label = [NSString stringWithFormat:@"%@ %@", ([v respondsToSelector:@selector(accessibilityLabel)] ? v.accessibilityLabel : nil) ?: @"", ([v respondsToSelector:@selector(accessibilityIdentifier)] ? v.accessibilityIdentifier : nil) ?: @""].lowercaseString;
-            sym = ([label containsString:@"pause"] || [label containsString:@"暫停"] || [label containsString:@"暂停"]) ? @"pause.fill" : @"play.fill";
-        } else if (playBtn) {
-            NSUInteger pi = [btns indexOfObject:playBtn], vi = [btns indexOfObject:v];
-            if (vi + 1 == pi) sym = @"backward.fill";
-            else if (vi == pi + 1) sym = @"forward.fill";
+    Class floatingCls = NSClassFromString(@"MDCFloatingButton");
+    if (floatingCls) {
+        // Largest floating candidate, ties toward the row centre: if
+        // shuffle/repeat ever wear the floating class too, the first
+        // one in x order is an edge button, not play.
+        CGFloat bestD = -1, bestOff = CGFLOAT_MAX, midX = CGRectGetMidX(self.bounds);
+        for (UIView *v in btns) {
+            if (YTMUIsAuxTransport(v) || ![v isKindOfClass:floatingCls]) continue;
+            CGFloat d = MIN(CGRectGetWidth(v.bounds), CGRectGetHeight(v.bounds));
+            CGFloat off = fabs(v.center.x - midX);
+            if (d > bestD || (d == bestD && off < bestOff)) { bestD = d; bestOff = off; playBtn = v; }
         }
-        YTMUBareTransport(v, play, sym);
+    }
+    if (!playBtn) {
+        CGFloat playSize = -1;
+        for (UIView *v in btns) {
+            if (YTMUIsAuxTransport(v)) continue;
+            CGFloat d = MIN(CGRectGetWidth(v.bounds), CGRectGetHeight(v.bounds));
+            if (d > playSize || (d == playSize && playBtn && IsPlay(v) && !IsPlay(playBtn))) { playSize = d; playBtn = v; }
+        }
+    }
+    if (!playBtn) return;
+    // Prev/next: the controls view's own properties when they point at
+    // row buttons (Headers/YTMPlayerControlsView.h), else play's
+    // immediate non-aux neighbours. Either way shuffle/repeat at the
+    // ends can never be drafted as prev/next or play.
+    UIView *prevBtn = nil, *nextBtn = nil;
+    @try {
+        id pv = [self valueForKey:@"prevButton"];
+        if ([pv isKindOfClass:[UIView class]] && [btns containsObject:pv] && pv != playBtn && !YTMUIsAuxTransport(pv)) prevBtn = pv;
+        id nv = [self valueForKey:@"nextButton"];
+        if ([nv isKindOfClass:[UIView class]] && [btns containsObject:nv] && nv != playBtn && !YTMUIsAuxTransport(nv)) nextBtn = nv;
+    } @catch (NSException *e) { prevBtn = nil; nextBtn = nil; }
+    if (!prevBtn || !nextBtn) {
+        NSUInteger pi = [btns indexOfObject:playBtn];
+        if (!prevBtn) for (NSInteger i = (NSInteger)pi - 1; i >= 0; i--) {
+            if (!YTMUIsAuxTransport(btns[i])) { prevBtn = btns[i]; break; }
+        }
+        if (!nextBtn) for (NSUInteger i = pi + 1; i < btns.count; i++) {
+            if (!YTMUIsAuxTransport(btns[i])) { nextBtn = btns[i]; break; }
+        }
+    }
+    BOOL alignRow = CGRectGetWidth(self.bounds) >= 300;
+    for (UIView *v in btns) {
+        YTMUTransportRole role = (v == playBtn) ? YTMUTransportRolePlay
+            : (v == prevBtn) ? YTMUTransportRolePrev
+            : (v == nextBtn) ? YTMUTransportRoleNext
+            : YTMUTransportRoleAux;
+        objc_setAssociatedObject(v, &kTransportRoleKey, @(role), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // One centre line for the row: glyphs centre in their own
+        // bounds, so a taller/shorter sibling reads as floating unless
+        // the centres agree. Small deltas only -- a big one is YT
+        // mid-animation, not misalignment, and frames (hit areas)
+        // otherwise stay YT's.
+        if (alignRow && v != playBtn) {
+            CGFloat dy = playBtn.center.y - v.center.y;
+            if (fabs(dy) > 0.5 && fabs(dy) <= 14) {
+                CGRect f = v.frame; f.origin.y += dy; v.frame = f;
+            }
+        }
+        ApplyDrop(v, role == YTMUTransportRolePlay ? .30 : .10,
+                     role == YTMUTransportRolePlay ? 15 : 5,
+                     role == YTMUTransportRolePlay ? 6 : 2);
+        YTMUBareTransport(v, role);
     }
 }
 %end
@@ -818,36 +1018,123 @@ static UIView *YTMUFooterFindCast(UIView *root) {
 // layoutSubviews, after the controls view's pass -- which is why the
 // white pause disc and teal skips survived the superview styling.
 // Re-apply after %orig, scoped strictly to the player controls subtree
-// so mini-player/header MDCButtons keep their own styling.
+// so mini-player/header MDCButtons keep their own styling. These hooks
+// NEVER guess a role from size or from a "play" substring (the
+// five-glyph bug): they replay the controls view's stored role. Before
+// the first row pass, only unambiguous signals are honoured -- aux
+// class/label, an explicit previous/next label, the floating class --
+// and anything else keeps its stock glyph until the row pass lands.
 %hook MDCButton
 - (void)layoutSubviews{
     %orig;
     if(!PlayerV2()||!YTMUInPlayerControls((UIView *)self))return;
-    NSString *label=[NSString stringWithFormat:@"%@ %@",((UIButton *)self).accessibilityLabel?:@"",((UIButton *)self).accessibilityIdentifier?:@""].lowercaseString;
-    NSString *cls=NSStringFromClass(self.class);
-    BOOL play=MIN(CGRectGetWidth(((UIView *)self).bounds),CGRectGetHeight(((UIView *)self).bounds))>=64
-        ||(IsPlay((UIView *)self)&&![cls containsString:@"Shuffle"]&&![cls containsString:@"Loop"]
-           &&![label containsString:@"shuffle"]&&![label containsString:@"repeat"]&&![label containsString:@"loop"]);
-    NSString *sym=nil;
-    if(play)sym=([label containsString:@"pause"]||[label containsString:@"暫停"]||[label containsString:@"暂停"])?@"pause.fill":@"play.fill";
-    else if([label containsString:@"next"]||[label containsString:@"下一"])sym=@"forward.fill";
-    else if([label containsString:@"previous"]||[label containsString:@"prev"]||[label containsString:@"上一"])sym=@"backward.fill";
-    YTMUBareTransport((UIView *)self,play,sym);
+    UIView *v=(UIView *)self;
+    YTMUTransportRole role=YTMUStoredRole(v);
+    if(role==YTMUTransportRoleUnknown){
+        NSString *label=YTMUTransportLabel(v);
+        if(YTMUIsAuxTransport(v))role=YTMUTransportRoleAux;
+        else if([label containsString:@"next"]||[label containsString:@"下一"])role=YTMUTransportRoleNext;
+        else if([label containsString:@"previous"]||[label containsString:@"prev"]||[label containsString:@"上一"])role=YTMUTransportRolePrev;
+    }
+    YTMUBareTransport(v,role);
 }
 %end
 %hook MDCFloatingButton
 - (void)layoutSubviews{
     %orig;
     if(!PlayerV2()||!YTMUInPlayerControls((UIView *)self))return;
-    NSString *label=[NSString stringWithFormat:@"%@ %@",((UIButton *)self).accessibilityLabel?:@"",((UIButton *)self).accessibilityIdentifier?:@""].lowercaseString;
-    NSString *sym=([label containsString:@"pause"]||[label containsString:@"暫停"]||[label containsString:@"暂停"])?@"pause.fill":@"play.fill";
-    YTMUBareTransport((UIView *)self,YES,sym);
+    UIView *v=(UIView *)self;
+    // Stored role wins: if the row pass called this button aux, it is
+    // shuffle/repeat wearing the floating class, not play. Floating is
+    // only the pre-first-row-pass default.
+    YTMUTransportRole role=YTMUStoredRole(v);
+    if(role==YTMUTransportRoleUnknown)
+        role=YTMUIsAuxTransport(v)?YTMUTransportRoleAux:YTMUTransportRolePlay;
+    YTMUBareTransport(v,role);
 }
 %end
 
 @interface YTMTimeControl:UIView@end
 %hook YTMTimeControl
-- (void)layoutSubviews{%orig;if(!PlayerV2())return;self.backgroundColor=UIColor.clearColor;self.layer.cornerCurve=kCACornerCurveContinuous;for(UIView*v in self.subviews){NSString*n=NSStringFromClass(v.class);if([n containsString:@"Slider"]||[n containsString:@"Scrubber"]){v.layer.cornerRadius=MIN(3,CGRectGetHeight(v.bounds)/2);v.layer.cornerCurve=kCACornerCurveContinuous;}}}
+- (void)layoutSubviews{
+    %orig;if(!PlayerV2()||CGRectGetWidth(self.bounds)<200)return;
+    self.backgroundColor=UIColor.clearColor;self.layer.cornerCurve=kCACornerCurveContinuous;
+    UIView *scrub=nil;
+    NSMutableArray<UILabel *> *times=[NSMutableArray array];
+    NSMutableArray *stack=[NSMutableArray arrayWithObject:self];
+    NSInteger visits=0;
+    while(stack.count&&visits++<2000){
+        UIView *u=stack.lastObject;[stack removeLastObject];
+        NSString *n=NSStringFromClass(u.class);
+        if(u!=self&&([n containsString:@"Slider"]||[n containsString:@"Scrubber"])){
+            if(!scrub)scrub=u;
+            u.layer.cornerRadius=MIN(3,CGRectGetHeight(u.bounds)/2);
+            u.layer.cornerCurve=kCACornerCurveContinuous;
+            continue;   // time labels are siblings of the bar, not in it
+        }
+        if([u isKindOfClass:[UILabel class]]&&!u.hidden){
+            UILabel *l=(UILabel *)u;
+            // Time-shaped text only ("0:25", "-3:02", "1:02:03"): a
+            // chapter/title label in this subtree must not be drafted
+            // as a time and reframed.
+            unichar c0=l.text.length?[l.text characterAtIndex:0]:0;
+            unichar c1=l.text.length>1?[l.text characterAtIndex:1]:0;
+            if(l.text.length>=4&&[l.text rangeOfString:@":"].location!=NSNotFound&&
+               ([[NSCharacterSet decimalDigitCharacterSet] characterIsMember:c0]||
+                (c0=='-'&&[[NSCharacterSet decimalDigitCharacterSet] characterIsMember:c1])))
+                [times addObject:l];
+        }
+        [stack addObjectsFromArray:u.subviews];
+    }
+    if(times.count<2)return;
+    [times sortUsingComparator:^NSComparisonResult(UILabel *a,UILabel *b){
+        CGFloat ax=CGRectGetMidX([a convertRect:a.bounds toView:self]);
+        CGFloat bx=CGRectGetMidX([b convertRect:b.bounds toView:self]);
+        return ax<bx?NSOrderedAscending:ax>bx?NSOrderedDescending:NSOrderedSame;
+    }];
+    UILabel *elapsed=times.firstObject,*total=times.lastObject;
+    if(elapsed==total)return;
+    // Track extent in this view's coordinates; without a scrubber the
+    // labels align to this view's own edges.
+    CGRect track=scrub?[scrub convertRect:scrub.bounds toView:self]:self.bounds;
+    // The track inside the scrubber is inset from the scrubber's frame
+    // (the wrap the knob rides); prefer the widest thin child as the
+    // real track so the times line up with the bar, not its container.
+    if(scrub){
+        CGFloat bestW=0;
+        for(UIView *wrap in scrub.subviews){
+            if([wrap isKindOfClass:[UIImageView class]])continue;
+            if(CGRectGetHeight(wrap.bounds)>8||CGRectGetWidth(wrap.frame)<100)continue;
+            if(CGRectGetWidth(wrap.frame)>bestW){
+                bestW=CGRectGetWidth(wrap.frame);
+                track=[wrap convertRect:wrap.bounds toView:self];
+            }
+        }
+    }
+    for(UILabel *l in @[elapsed,total]){
+        // Tabular digits: proportional figures made the total time
+        // jitter sideways every second and never quite right-align.
+        if(l.font.pointSize>0)
+            l.font=[UIFont monospacedDigitSystemFontOfSize:l.font.pointSize weight:UIFontWeightRegular];
+        l.adjustsFontSizeToFitWidth=NO;
+    }
+    elapsed.textAlignment=NSTextAlignmentLeft;
+    total.textAlignment=NSTextAlignmentRight;
+    elapsed.textColor=[UIColor colorWithWhite:1 alpha:.90];
+    total.textColor=[UIColor colorWithWhite:1 alpha:.55];
+    // Same width, same centre line, outer edges flush with the track:
+    // elapsed's left edge on the track start, total's right edge on
+    // the track end (the total used to sit inset from the bar's end).
+    // Frame writes are in each label's superview coordinates, so the
+    // desired rect (this view's coords) is converted per label.
+    CGFloat w=MAX(MAX(CGRectGetWidth(elapsed.bounds),CGRectGetWidth(total.bounds)),44);
+    CGFloat cy=CGRectGetMidY([elapsed convertRect:elapsed.bounds toView:self]);
+    CGFloat h=MAX(CGRectGetHeight(elapsed.bounds),CGRectGetHeight(total.bounds));
+    CGRect er=CGRectMake(CGRectGetMinX(track),cy-h/2,w,h);
+    CGRect tr=CGRectMake(CGRectGetMaxX(track)-w,cy-h/2,w,h);
+    if(elapsed.superview)elapsed.frame=[self convertRect:er toView:elapsed.superview];
+    if(total.superview)total.frame=[self convertRect:tr toView:total.superview];
+}
 %end
 
 // NO RECOLOR: the song accent on the seek bar was reviewed out the same way
@@ -871,15 +1158,16 @@ static char kScrubStateKey;
 // fill's leading edge -- the same quantity the interpolator already computes,
 // so the knob costs nothing extra to track. The stock thumb plate is a
 // 96x96 hidden singleton this hook deliberately does not touch; ours is
-// visible chrome sized against the 2-4pt bar (12pt), not against YT's plate.
+// visible chrome sized against the 2-4pt bar (10pt, the merged
+// page's kYTMUSeekKnobSize), not against YT's plate.
 static char kScrubKnobKey;
 static void YTMUApplyScrubKnob(UIView *scrub, CGPoint center) {
     UIView *knob = objc_getAssociatedObject(scrub, &kScrubKnobKey);
     if (!knob) {
-        knob = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12.0, 12.0)];
-        knob.layer.cornerRadius = 6.0;
+        knob = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10.0, 10.0)];
+        knob.layer.cornerRadius = 5.0;
         knob.layer.cornerCurve = kCACornerCurveContinuous;
-        knob.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+        knob.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.95];
         knob.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.25].CGColor;
         knob.layer.borderWidth = 0.5;
         knob.layer.shadowColor = UIColor.blackColor.CGColor;
@@ -930,14 +1218,19 @@ static void YTMUAttachScrubberLink(UIView *scrub) {
 }
 %new
 - (void)ytmu_scrubTick:(CADisplayLink *)link {
-    if (!g_activePlayer) return;
+    (void)link;
     double elapsed = 0.0;
-    if ([g_activePlayer respondsToSelector:@selector(currentVideoMediaTime)]) {
-        elapsed = [g_activePlayer currentVideoMediaTime];
-    } else if ([g_activePlayer respondsToSelector:@selector(currentMediaTime)]) {
-        elapsed = [g_activePlayer currentMediaTime];
+    if (g_activePlayer) {
+        if ([g_activePlayer respondsToSelector:@selector(currentVideoMediaTime)]) {
+            elapsed = [g_activePlayer currentVideoMediaTime];
+        } else if ([g_activePlayer respondsToSelector:@selector(currentMediaTime)]) {
+            elapsed = [g_activePlayer currentMediaTime];
+        }
     }
-    if (elapsed <= 0.0) return;
+    // No early return on elapsed == 0: that left the knob parked at the
+    // previous song's position (the detached white dot) for the whole
+    // first second and whenever paused at the start. YT's own fill
+    // geometry is always a valid knob position, duration or not.
     NSMutableDictionary *state = objc_getAssociatedObject(self, &kScrubStateKey);
     if (!state) {
         state = [NSMutableDictionary dictionary];
@@ -948,7 +1241,8 @@ static void YTMUAttachScrubberLink(UIView *scrub) {
     BOOL rebase = NO;
     if (fabs(elapsed - lastRaw) > 1.5) rebase = YES;  // seek or song change
     state[@"raw"] = @(elapsed);
-    CGPoint knobCenter = CGRectZero.origin;
+    CGPoint knobCenter = CGPointZero;
+    CGFloat knobTrackMinX = 0, knobTrackMaxX = 0, knobTrackW = 0;
     BOOL knobFound = NO;
     for (UIView *wrap in self.subviews) {
         if ([wrap isKindOfClass:UIImageView.class]) continue;
@@ -965,35 +1259,51 @@ static void YTMUAttachScrubberLink(UIView *scrub) {
             // YT wrote this fill since we last did: its geometry is the truth,
             // so re-derive the duration from it. Avoid a 0-fill base (song
             // start): the first pulse with width comes within a second.
-            if (fw > 1.0 && (ratio <= 1.0) &&
+            if (elapsed > 0.0 && fw > 1.0 && (ratio <= 1.0) &&
                 (rebase ? (fabs(fw - lastWritten) > 0.6)
                         : (fabs(fw - lastWritten) > 0.3))) {
                 double duration = elapsed / ratio;
                 if (duration > 1.0) state[@"dur"] = @(duration);
             }
             double duration = [state[@"dur"] doubleValue];
-            if (duration <= 1.0) continue;          // no reliable base yet
-            CGFloat newW = (CGFloat)(trackW * (elapsed / duration));
-            if (newW < 0.5) newW = 0.5;
-            if (newW > trackW) newW = trackW;
-            if (fabs(newW - fw) >= 0.25) {
-                [CATransaction begin];
-                [CATransaction setDisableActions:YES];
-                fill.frame = CGRectMake(fx, CGRectGetMinY(fill.frame), newW, th);
-                [CATransaction commit];
-                state[@"written"] = @(newW);
+            // Interpolated width when the clock + duration are known;
+            // YT's fill width otherwise. Either way the knob sits on
+            // the fill's leading edge, never on stale geometry.
+            CGFloat newW = fw;
+            if (elapsed > 0.0 && duration > 1.0) {
+                newW = (CGFloat)(trackW * (elapsed / duration));
+                if (newW < 0.5) newW = 0.5;
+                if (newW > trackW) newW = trackW;
+                if (fabs(newW - fw) >= 0.25) {
+                    [CATransaction begin];
+                    [CATransaction setDisableActions:YES];
+                    fill.frame = CGRectMake(fx, CGRectGetMinY(fill.frame), newW, th);
+                    [CATransaction commit];
+                    state[@"written"] = @(newW);
+                }
             }
-            // Knob rides the fill's leading edge in SCRUBBER coordinates: the
-            // fill frame is in wrap space, so offset by the wrap's origin.
-            CGFloat kx = CGRectGetMinX(wrap.frame) + newW;
-            CGFloat ky = CGRectGetMinY(wrap.frame) + CGRectGetHeight(wrap.frame) / 2.0;
-            knobCenter = CGPointMake(kx, ky);
+            if (trackW < knobTrackW) continue;      // widest track wins
+            // Knob centre = fill leading edge x fill centre line, in
+            // scrubber coordinates. The old ky used the WRAP's centre:
+            // when the fill sits off-centre in its wrap the dot floated
+            // above/below the bar it was meant to ride.
+            knobCenter = CGPointMake(CGRectGetMinX(wrap.frame) + fx + newW,
+                                     CGRectGetMinY(wrap.frame) + CGRectGetMidY(fill.frame));
+            knobTrackMinX = CGRectGetMinX(wrap.frame) + fx;
+            knobTrackMaxX = knobTrackMinX + trackW;
+            knobTrackW = trackW;
             knobFound = YES;
         }
     }
     if (knobFound) {
-        CGFloat kx = MIN(MAX(knobCenter.x, 6.0), CGRectGetWidth(self.bounds) - 6.0);
+        // Clamp to the TRACK's extent, not the scrubber's bounds: the
+        // old 6pt-from-the-edge clamp pulled the dot off the fill edge
+        // whenever the track was inset, and inset it at both ends.
+        CGFloat kx = MIN(MAX(knobCenter.x, knobTrackMinX), knobTrackMaxX);
         YTMUApplyScrubKnob(self, CGPointMake(kx, knobCenter.y));
+    } else {
+        UIView *knob = objc_getAssociatedObject(self, &kScrubKnobKey);
+        if (knob) knob.hidden = YES;
     }
 }
 %end

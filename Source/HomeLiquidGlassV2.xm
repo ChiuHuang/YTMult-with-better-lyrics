@@ -21,6 +21,10 @@ static void YTMURoundBrowseImages(UIView*root){Class c=NSClassFromString(@"YTIma
         [self insertSubview:wash atIndex:0];
     }
     wash.frame=self.bounds;
+    // Backmost every pass: content inserted at index 0 later must not end
+    // up under the wash (translucent + touch-transparent, but it would
+    // still tint the content above it).
+    [self sendSubviewToBack:wash];
     UIColor *tint=YTMULGArtworkTint();
     wash.backgroundColor=tint?[tint colorWithAlphaComponent:.14]:UIColor.clearColor;
     wash.hidden=!tint;
