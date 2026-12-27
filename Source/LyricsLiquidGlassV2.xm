@@ -89,7 +89,7 @@ static char kTransportGlassKey, kCloseGlassKey,
 // cover through, so the face stayed recognisable and its dark hair side
 // formed a near-black block lyric contrast changed across (build 547
 // video). The wash (LyricsSheet YTMUBgOverlayColor) evens what remains.
-self.blurView.alpha=1.0;self.darkOverlay.frame=self.view.bounds;
+if(self.view.tag!=8902)self.blurView.alpha=1.0;/* 8902 = same-page morph in flight: backdrop alpha is being animated, do not reset mid-crossfade */self.darkOverlay.frame=self.view.bounds;
 // Dither down from .48: the sage/red speckle was visible texture over
 // the lyrics, not anti-banding.
 YTMULGApplyDither(self.view,self.darkOverlay,.16);

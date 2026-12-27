@@ -2135,44 +2135,19 @@ static BOOL YTMUIsHostedLyricsVC(YTMULyricsViewController *vc) {
     return vc && [objc_getAssociatedObject(vc, &s_ytmuHostedKey) boolValue];
 }
 
-// Build 542 transition state. The settled dump proves the end state is
-// clean (header hidden, overlay controls alpha 0, snap landed on the
-// thumbnail); every fault in the recordings lives in the fade window,
-// where the whole lyrics view was alpha-faded over the still-live native
-// player. So the transition is a state change, not a crossfade of two
-// pages: the lyrics background is opaque from the first frame, only its
-// content fades, the native video overlay (the pause glyph's home) and
-// the tweak footer row are hidden before that first frame and restored
-// exactly on close, and closing flies the cover back instead of fading
-// out over the player it reveals.
-static char s_ytmuTransitionKey;
-static NSMutableDictionary *YTMUTransitionState(YTMULyricsViewController *vc, BOOL create) {
-    NSMutableDictionary *state = objc_getAssociatedObject(vc, &s_ytmuTransitionKey);
-    if (!state && create) {
-        state = [NSMutableDictionary dictionary];
-        objc_setAssociatedObject(vc, &s_ytmuTransitionKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    return state;
-}
-// Content that fades; the backdrop (artwork/blur/darkOverlay/dither) does
-// not, so host chrome can never show through as a second exposure.
-static NSArray<UIView *> *YTMULyricsContentViews(YTMULyricsViewController *vc) {
-    NSMutableArray *views = [NSMutableArray array];
-    if (vc.tableView) [views addObject:vc.tableView];
-    if (vc.landscapeArtPanel) [views addObject:vc.landscapeArtPanel];
-    if (vc.landscapeInfoPanel) [views addObject:vc.landscapeInfoPanel];
-    if (vc.landscapeExitButton) [views addObject:vc.landscapeExitButton];
-    return views;
-}
-static void YTMUSetLyricsContentAlpha(YTMULyricsViewController *vc, CGFloat alpha) {
-    for (UIView *v in YTMULyricsContentViews(vc)) v.alpha = alpha;
-}
+// Same-page morph state (build 547). The old build-542 transition --
+// opaque backdrop from the first frame, content alpha-faded over it,
+// cover snapshot flown on top -- is deleted, not retuned: the new
+// merged UI cannot use the old way. The only open/close animation is
+// the shared-element morph below (cover + title + artist, backdrop
+// crossfade, anchored chrome, exact reverse on close); every path
+// that cannot run it (reduce motion, modal fallback) is instant.
 // Hide the native overlay + footer row under the hosted page. Original
 // hidden/alpha are recorded once and restored verbatim, so a view YT had
 // already hidden stays hidden and one it was animating keeps its alpha.
 static void YTMUHideHostChromeForLyrics(YTMULyricsViewController *vc, UIView *host) {
     if (!vc || !host) return;
-    NSMutableDictionary *state = YTMUTransitionState(vc, YES);
+    NSMutableDictionary *state = YTMUMorphState(vc, YES);
     if (state[@"hiddenChrome"]) return;
     NSSet *names = [NSSet setWithObjects:@"YTMVideoOverlayView",
                     @"YTDoubleTapToSeekView", @"YTMPlayerControlsView", nil];
@@ -2182,7 +2157,7 @@ static void YTMUHideHostChromeForLyrics(YTMULyricsViewController *vc, UIView *ho
     while (stack.count && visits++ < 6000) {
         UIView *u = stack.lastObject; [stack removeLastObject];
         if (u == vc.view) continue;              // never descend into our page
-        if (u.tag == 8901) continue;             // the cover snapshot
+        if (u.tag == 8911 || u.tag == 8913 || u.tag == 8914) continue;  // morph snapshots
         if ([names containsObject:NSStringFromClass(u.class)] || u.tag == 7360) {
             [hidden addObject:@{@"view": u, @"hidden": @(u.hidden), @"alpha": @(u.alpha)}];
             u.hidden = YES;
@@ -2195,7 +2170,7 @@ static void YTMUHideHostChromeForLyrics(YTMULyricsViewController *vc, UIView *ho
                   (unsigned long)hidden.count]);
 }
 static void YTMURestoreHostChromeForLyrics(YTMULyricsViewController *vc) {
-    NSMutableDictionary *state = YTMUTransitionState(vc, NO);
+    NSMutableDictionary *state = YTMUMorphState(vc, NO);
     NSArray *hidden = state[@"hiddenChrome"];
     for (NSDictionary *entry in hidden) {
         UIView *u = entry[@"view"];
@@ -2203,6 +2178,192 @@ static void YTMURestoreHostChromeForLyrics(YTMULyricsViewController *vc) {
         u.alpha = [entry[@"alpha"] doubleValue];
     }
     [state removeObjectForKey:@"hiddenChrome"];
+}
+
+// ---- Same-page morph helpers (build 547) ----
+// The lyrics page is the player page transformed, not a page swapped in:
+// cover + title + artist are shared elements that fly between their
+// native player frames and the merged header frames, the backdrop
+// crossfades over the player's own backdrop, the bottom chrome
+// crossfades in place, and the lyrics table only arrives as the cover
+// nears its landing. Closing runs the exact reverse. The native views
+// the snapshots stand in for (cover, title, artist) are hidden for the
+// whole morph and restored in the same frame the snapshots land, so
+// the native title can never ghost through before the cover arrives.
+static BOOL YTMUIsMetadataJunkText(NSString *txt);
+static char s_ytmuThumbSourceKey;
+
+// Centre-square crop. The fetched artwork is a 16:9 video thumbnail
+// (maxresdefault); AspectFill into the square thumbnail cropped the
+// cover's sides off (cut cover text, narrow face). The square art sits
+// centred in that frame, so cropping to the centre square first makes
+// AspectFill exact instead of a second, tighter crop.
+static UIImage *YTMUSquareArtImage(UIImage *img) {
+    if (!img) return nil;
+    CGSize sz = img.size;
+    if (sz.width <= 0 || sz.height <= 0) return img;
+    CGFloat ratio = sz.width / sz.height;
+    if (ratio > 0.95 && ratio < 1.05) return img;
+    CGFloat side = MIN(sz.width, sz.height) * img.scale;
+    CGRect crop = CGRectMake((sz.width * img.scale - side) / 2.0,
+                             (sz.height * img.scale - side) / 2.0, side, side);
+    CGImageRef cropped = CGImageCreateWithImageInRect(img.CGImage, crop);
+    if (!cropped) return img;
+    UIImage *out = [UIImage imageWithCGImage:cropped scale:img.scale
+                                 orientation:img.imageOrientation];
+    CGImageRelease(cropped);
+    return out ?: img;
+}
+// Thumbnail image, cropped once per source image (layout passes call
+// this constantly; the associated source pointer is the cache key).
+static void YTMUSetThumbnailImage(YTMULyricsViewController *vc, UIImage *img) {
+    if (!vc || !img) return;
+    if (objc_getAssociatedObject(vc, &s_ytmuThumbSourceKey) == img &&
+        vc.landscapeArtImageView.image) return;
+    objc_setAssociatedObject(vc, &s_ytmuThumbSourceKey, img,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    vc.landscapeArtImageView.contentMode = UIViewContentModeScaleAspectFill;
+    vc.landscapeArtImageView.image = YTMUSquareArtImage(img);
+}
+static NSArray<UIView *> *YTMUBackdropViews(YTMULyricsViewController *vc) {
+    NSMutableArray *views = [NSMutableArray array];
+    if (vc.artworkImageView) [views addObject:vc.artworkImageView];
+    if (vc.blurView) [views addObject:vc.blurView];
+    if (vc.darkOverlay) [views addObject:vc.darkOverlay];
+    if (vc.songTintView) [views addObject:vc.songTintView];
+    return views;
+}
+static void YTMURemoveMorphSnapshots(UIView *host) {
+    for (NSNumber *tag in @[@8911, @8913, @8914]) {
+        UIView *snap;
+        while ((snap = [host viewWithTag:tag.integerValue])) {
+            [snap removeFromSuperview];
+        }
+    }
+}
+// Hide the native views the snapshots replace; restored verbatim by
+// YTMURestoreNativeViewsForLyrics in the landing frame.
+static void YTMUHideNativeViewsForLyrics(YTMULyricsViewController *vc, NSArray<UIView *> *views) {
+    if (!vc || !views.count) return;
+    NSMutableDictionary *state = YTMUMorphState(vc, YES);
+    if (state[@"hiddenNative"]) return;
+    NSMutableArray *hidden = [NSMutableArray array];
+    for (UIView *u in views) {
+        if (!u) continue;
+        [hidden addObject:@{@"view": u, @"hidden": @(u.hidden), @"alpha": @(u.alpha)}];
+        u.hidden = YES;
+    }
+    state[@"hiddenNative"] = hidden;
+}
+static void YTMURestoreNativeViewsForLyrics(YTMULyricsViewController *vc) {
+    NSMutableDictionary *state = YTMUMorphState(vc, NO);
+    for (NSDictionary *entry in state[@"hiddenNative"]) {
+        UIView *u = entry[@"view"];
+        u.hidden = [entry[@"hidden"] boolValue];
+        u.alpha = [entry[@"alpha"] doubleValue];
+    }
+    [state removeObjectForKey:@"hiddenNative"];
+}
+// The native title/artist labels under the cover: the first two real
+// text labels in the band below the cover art. Their frames are the
+// shared-element start/end points for the header morph.
+static void YTMUFindNativeTitleArtist(UIView *host, UIView *skip,
+                                      CGRect coverFrame,
+                                      UILabel **outTitle, UILabel **outArtist) {
+    if (outTitle) *outTitle = nil;
+    if (outArtist) *outArtist = nil;
+    if (!host || CGRectIsEmpty(coverFrame)) return;
+    CGFloat bandTop = CGRectGetMaxY(coverFrame) - 4;
+    CGFloat bandBottom = bandTop + 110;
+    NSMutableArray *found = [NSMutableArray array];
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:host];
+    NSInteger visits = 0;
+    while (stack.count && visits++ < 6000) {
+        UIView *u = stack.lastObject; [stack removeLastObject];
+        if (u == skip || u.tag == 8911 || u.tag == 8913 || u.tag == 8914) continue;
+        if ([u isKindOfClass:[UILabel class]] && !u.hidden && u.alpha > 0.05 &&
+            ![u isKindOfClass:[UIButton class]]) {
+            UILabel *lbl = (UILabel *)u;
+            NSString *txt = [lbl.text stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            CGRect r = [lbl convertRect:lbl.bounds toView:host];
+            if (txt.length >= 1 && txt.length <= 100 &&
+                !YTMUIsMetadataJunkText(txt) &&
+                lbl.font.pointSize >= 13 &&
+                r.origin.y >= bandTop && r.origin.y < bandBottom &&
+                r.origin.x < CGRectGetWidth(host.bounds) * 0.7 &&
+                CGRectGetWidth(r) > 20 && CGRectGetHeight(r) > 8) {
+                [found addObject:@{@"label": lbl, @"y": @(r.origin.y),
+                                   @"size": @(lbl.font.pointSize)}];
+            }
+        }
+        [stack addObjectsFromArray:u.subviews];
+    }
+    [found sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        NSComparisonResult byY = [a[@"y"] compare:b[@"y"]];
+        if (byY != NSOrderedSame) return byY;
+        return [b[@"size"] compare:a[@"size"]];
+    }];
+    for (NSDictionary *d in found) {
+        UILabel *lbl = d[@"label"];
+        if (outTitle && !*outTitle) { *outTitle = lbl; continue; }
+        if (outArtist && !*outArtist &&
+            ![lbl.text isEqualToString:(*outTitle).text]) {
+            *outArtist = lbl;
+            break;
+        }
+    }
+}
+// A header label snapshot that flies between the native frame and the
+// merged header frame, scaling its type with it. Anchored at the left
+// edge so the text's leading edge tracks the frame origin exactly.
+static UILabel *YTMUMakeHeaderSnapshot(UILabel *label, NSString *text,
+                                       CGRect finalFrame, CGRect startFrame,
+                                       CGFloat startScale, NSInteger tag,
+                                       UIView *host) {
+    if (!label || !text.length || CGRectIsEmpty(finalFrame) ||
+        CGRectIsEmpty(startFrame) || !host) return nil;
+    UILabel *snap = [[UILabel alloc] initWithFrame:CGRectZero];
+    snap.text = text;
+    snap.font = label.font;
+    snap.textColor = label.textColor;
+    snap.textAlignment = NSTextAlignmentLeft;
+    snap.numberOfLines = 1;
+    snap.lineBreakMode = NSLineBreakByTruncatingTail;
+    snap.userInteractionEnabled = NO;
+    snap.tag = tag;
+    snap.bounds = CGRectMake(0, 0, CGRectGetWidth(finalFrame),
+                             CGRectGetHeight(finalFrame));
+    snap.layer.anchorPoint = CGPointMake(0, 0.5);
+    snap.center = CGPointMake(CGRectGetMinX(startFrame),
+                              CGRectGetMidY(startFrame));
+    CGFloat scale = MIN(1.8, MAX(0.6, startScale));
+    snap.transform = CGAffineTransformMakeScale(scale, scale);
+    [host addSubview:snap];
+    return snap;
+}
+static void YTMUAnimateHeaderSnapshot(UILabel *snap, CGRect toFrame,
+                                      CGFloat toScale) {
+    if (!snap) return;
+    if (CGRectIsEmpty(toFrame)) {
+        // No native frame recorded: fade in place rather than fly to
+        // the origin.
+        [UIView animateWithDuration:.3 delay:0
+            options:UIViewAnimationOptionCurveEaseInOut |
+                    UIViewAnimationOptionAllowUserInteraction
+            animations:^{ snap.alpha = 0; } completion:nil];
+        return;
+    }
+    CGFloat scale = MIN(1.8, MAX(0.6, toScale));
+    [UIView animateWithDuration:.38 delay:0
+        options:UIViewAnimationOptionCurveEaseInOut |
+                UIViewAnimationOptionAllowUserInteraction |
+                UIViewAnimationOptionBeginFromCurrentState
+        animations:^{
+            snap.center = CGPointMake(CGRectGetMinX(toFrame),
+                                      CGRectGetMidY(toFrame));
+            snap.transform = CGAffineTransformMakeScale(scale, scale);
+        } completion:nil];
 }
 
 // Private selectors used across the controller
@@ -2965,16 +3126,22 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
 
 - (void)dismissModal {
     if (YTMUIsHostedLyricsVC(self)) {
-        // Same-page hosting: closing is the reverse of opening. Checked
-        // FIRST: a child VC inherits its parent's
+        // Same-page hosting: closing is the exact reverse of opening.
+        // Checked FIRST: a child VC inherits its parent's
         // presentingViewController, which would misroute to the modal
-        // branch below. Content fades first, the cover flies from the
-        // thumbnail back to the native cover rect, and only then does
-        // the opaque backdrop go, revealing a player whose overlay was
-        // restored underneath it -- no ghost controls, no snap.
+        // branch below. Cover + title + artist fly back to their
+        // native frames as shared elements, the lyrics region
+        // contracts sharp-to-blur, anchored chrome does not move, and
+        // the backdrop tint morphs back to
+        // the player's own backdrop. The native cover/title/artist
+        // and host chrome stay hidden for the whole flight and are
+        // restored in the landing frame, so the native title can
+        // never ghost through before the cover arrives.
         if (g_hostedLyricsVC == self) g_hostedLyricsVC = nil;
         UIView *host = self.view.superview;
-        NSMutableDictionary *state = YTMUTransitionState(self, NO);
+        NSMutableDictionary *state = YTMUMorphState(self, YES);
+        NSInteger gen = [state[@"morphGen"] integerValue] + 1;
+        state[@"morphGen"] = @(gen);
         UIImage *coverImage = state[@"coverImage"];
         CGRect coverFrame = [state[@"coverFrame"] CGRectValue];
         BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
@@ -2982,46 +3149,108 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
         // Strong capture on purpose: restoring the hidden host chrome
         // must happen even if every other owner lets go mid-animation.
         void (^detach)(void) = ^{
-            YTMURestoreHostChromeForLyrics(self);
+            // A newer hosted page owns the chrome state now; restoring
+            // under it would unhide the player over its morph.
+            if (!g_hostedLyricsVC || g_hostedLyricsVC == self) {
+                YTMURestoreNativeViewsForLyrics(self);
+                YTMURestoreHostChromeForLyrics(self);
+            }
+            if (host) YTMURemoveMorphSnapshots(host);
+            self.view.tag = 0;
             [self.view removeFromSuperview];
             [self removeFromParentViewController];
         };
-        if (reduceMotion || !host || !coverImage || CGRectIsEmpty(coverFrame)) {
-            [UIView animateWithDuration:.2 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                             animations:^{ weakSelf.view.alpha = 0; }
-                             completion:^(__unused BOOL f){ detach(); }];
+        if (reduceMotion || !host) {
+            detach();   // instant: reduce motion gets no animation at all
             return;
         }
-        CGFloat safeTop = 0;
-        if (@available(iOS 11.0, *)) safeTop = host.safeAreaInsets.top;
-        UIImageView *snap = [[UIImageView alloc] initWithImage:coverImage];
-        snap.contentMode = UIViewContentModeScaleAspectFill;
-        snap.clipsToBounds = YES;
-        snap.userInteractionEnabled = NO;
-        snap.tag = 8901;
-        snap.layer.cornerRadius = 10;
-        snap.layer.cornerCurve = kCACornerCurveContinuous;
-        snap.frame = CGRectMake(16, safeTop + 10, 72, 72);
-        [host addSubview:snap];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [snap removeFromSuperview];
-        });
+        YTMURemoveMorphSnapshots(host);
+        // Header geometry as it stands now (safe-area correct), in
+        // host coordinates: the snapshots start exactly on the real
+        // header and the real header goes invisible under them.
+        CGRect thumbRect = [self.landscapeArtImageView
+            convertRect:self.landscapeArtImageView.bounds toView:host];
+        CGRect titleFinal = [self.landscapeTitleLabel
+            convertRect:self.landscapeTitleLabel.bounds toView:host];
+        CGRect artistFinal = [self.landscapeArtistLabel
+            convertRect:self.landscapeArtistLabel.bounds toView:host];
+        CGRect titleNative = [state[@"titleFrame"] CGRectValue];
+        CGRect artistNative = [state[@"artistFrame"] CGRectValue];
+        CGFloat titleScale = [state[@"titleScale"] doubleValue] ?: 1;
+        CGFloat artistScale = [state[@"artistScale"] doubleValue] ?: 1;
+        self.view.tag = 8902;   // morphing: V2 must not reset blur alpha
+        self.view.backgroundColor = [UIColor clearColor];
+        self.view.opaque = NO;
+        self.landscapeArtImageView.alpha = 0;
+        self.landscapeTitleLabel.alpha = 0;
+        self.landscapeArtistLabel.alpha = 0;
+        if (coverImage && !CGRectIsEmpty(coverFrame) && !CGRectIsEmpty(thumbRect)) {
+            UIImageView *snap = [[UIImageView alloc]
+                initWithImage:YTMUSquareArtImage(coverImage)];
+            snap.contentMode = UIViewContentModeScaleAspectFill;
+            snap.clipsToBounds = YES;
+            snap.userInteractionEnabled = NO;
+            snap.tag = 8911;
+            snap.layer.cornerRadius = 10;
+            snap.layer.cornerCurve = kCACornerCurveContinuous;
+            snap.frame = thumbRect;
+            [host addSubview:snap];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [snap removeFromSuperview];
+            });
+            [UIView animateWithDuration:.38 delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                             animations:^{
+                snap.frame = coverFrame;
+                snap.layer.cornerRadius = 12;
+            } completion:nil];
+        }
+        UILabel *titleSnap = YTMUMakeHeaderSnapshot(self.landscapeTitleLabel,
+            self.landscapeTitleLabel.text, titleFinal, titleFinal, 1, 8913, host);
+        YTMUAnimateHeaderSnapshot(titleSnap, titleNative, titleScale);
+        UILabel *artistSnap = YTMUMakeHeaderSnapshot(self.landscapeArtistLabel,
+            self.landscapeArtistLabel.text, artistFinal, artistFinal, 1, 8914, host);
+        YTMUAnimateHeaderSnapshot(artistSnap, artistNative, artistScale);
+        // Lyrics region contracts sharp-to-blur; backdrop tint morphs
+        // back in step with the cover, revealing a player whose
+        // cover/title are still hidden under the snapshots and whose
+        // chrome reappears at the anchored frames on detach.
+        // Anchored chrome (infoPanel/exit) does not move or fade: it
+        // leaves with the surface at detach, in the landing frame.
+        UIVisualEffectView *lyricsBlur = [[UIVisualEffectView alloc]
+            initWithEffect:nil];
+        lyricsBlur.frame = self.tableView.frame;
+        lyricsBlur.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+                                      UIViewAutoresizingFlexibleHeight;
+        lyricsBlur.userInteractionEnabled = NO;
+        [self.view addSubview:lyricsBlur];
         [UIView animateWithDuration:.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                          animations:^{
-            YTMUSetLyricsContentAlpha(weakSelf, 0);
+            weakSelf.tableView.alpha = 0;
+            weakSelf.tableView.transform = CGAffineTransformConcat(
+                CGAffineTransformMakeScale(.98, .98),
+                CGAffineTransformMakeTranslation(0, 12));
+            lyricsBlur.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleRegular];
         } completion:nil];
-        [UIView animateWithDuration:.55 delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+        [UIView animateWithDuration:.38 delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                          animations:^{
-            snap.frame = coverFrame;
-            snap.layer.cornerRadius = 12;
-        } completion:^(__unused BOOL f) { [snap removeFromSuperview]; }];
-        [UIView animateWithDuration:.35 delay:.2 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
-                         animations:^{ weakSelf.view.alpha = 0; }
-                         completion:^(__unused BOOL f){ detach(); }];
+            for (UIView *v in YTMUBackdropViews(weakSelf)) v.alpha = 0;
+        } completion:^(__unused BOOL f) {
+            NSMutableDictionary *st = YTMUMorphState(weakSelf, NO);
+            if ([st[@"morphGen"] integerValue] != gen) return;
+            detach();
+        }];
         return;
     }
     if (self.presentingViewController || self.navigationController.presentingViewController) {
-        [self dismissViewControllerAnimated:YES completion:nil];
+        BOOL mergedModal = self.isModal &&
+            self.modalPresentationStyle == UIModalPresentationFullScreen &&
+            !YTMUIsInterfaceLandscape() &&
+            YTMULGFeatureEnabled(@"lyricsV2Enabled");
+        [self dismissViewControllerAnimated:!mergedModal completion:nil];
+        if (mergedModal) {
+            [self ytmu_collapseRevealedNativeLyrics];
+            return;
+        }
         // Whatever this sheet was covering is about to become visible. If it is
         // another lyrics surface, the user is left looking at two of them and
         // the second one has no close control they know about, so it goes too.
@@ -3346,8 +3575,6 @@ static UIView *YTMULyricsTaggedViewOnScreen(void) {
     return cleaned.length ? cleaned : raw;
 }
 
-static BOOL YTMUIsMetadataJunkText(NSString *txt);
-
 // The download's own file name is "<author> - <title>" (the same join the
 // downloader uses), and offline it is the last identity available. Split at the
 // LAST " - " so an author containing a dash cannot eat the song name; a name
@@ -3372,6 +3599,31 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt);
     if (!(*artist).length && author.length) *artist = [self ytmu_cleanVideoTitle:author];
 }
 
+// True when `txt` is one of the loaded lyric lines. The hosted lyrics
+// page is a CHILD of the watch view, so the now-playing label scrape
+// below used to walk into our own table and promote the current line
+// (largest type on screen) to the header title and the next line to
+// the artist; once written they were not "junk", so nothing ever
+// corrected them. The scrape now skips our view entirely, and this
+// check evicts a header value that is a lyric line regardless of how
+// it got there, so the real title/artist can take the slot.
+- (BOOL)ytmu_headerTextIsLyricLine:(NSString *)txt {
+    NSString *needle = [txt stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!needle.length) return NO;
+    for (id entry in self.lyrics) {
+        if (![entry isKindOfClass:[NSDictionary class]]) continue;
+        id raw = entry[@"text"];
+        if (![raw isKindOfClass:[NSString class]]) continue;
+        NSString *line = [raw stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if ([line isEqualToString:needle]) return YES;
+        NSString *shown = [self normalizedLyricText:raw];
+        if (shown.length && [shown isEqualToString:needle]) return YES;
+    }
+    return NO;
+}
+
 - (void)ytmu_updateLandscapeMetadata {
     // Safety net for the cover: every path that refreshes this header (the song
     // change, the stream's meta event, a layout pass) also makes sure the new
@@ -3389,6 +3641,12 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt);
     // instead of being written back over the header every layout pass.
     if (YTMUIsMetadataJunkText(title)) title = nil;
     if (YTMUIsMetadataJunkText(artist)) artist = nil;
+    if (!title.length && [self ytmu_headerTextIsLyricLine:self.landscapeTitleLabel.text]) {
+        self.landscapeTitleLabel.text = nil;
+    }
+    if (!artist.length && [self ytmu_headerTextIsLyricLine:self.landscapeArtistLabel.text]) {
+        self.landscapeArtistLabel.text = nil;
+    }
     if (title.length && [title isEqualToString:artist]) artist = nil;
     if (!title.length || !artist.length) {
         @try {
@@ -3510,6 +3768,11 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
 
 - (void)ytmu_collectNowPlayingLabelsIn:(UIView *)view depth:(NSInteger)depth out:(NSMutableArray *)out {
     if (!view || depth > 7) return;
+    // Never scrape our own page: hosted inside the watch view, our
+    // table's current/next lyric lines are the biggest labels in the
+    // hierarchy the scrape walks, and they used to become the header
+    // title/artist. Any table view is lyric rows, not metadata.
+    if (view == self.view || [view isKindOfClass:[UITableView class]]) return;
     // A button's title label is chrome ("Retry"), never metadata: do not
     // scrape inside buttons at all.
     if ([view isKindOfClass:[UIButton class]]) return;
@@ -3563,8 +3826,10 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
 }
 
 - (void)ytmu_updateLandscapeMetadataFromNowPlayingLabels {
-    BOOL needTitle = YTMUIsMetadataJunkText(self.landscapeTitleLabel.text);
-    BOOL needArtist = YTMUIsMetadataJunkText(self.landscapeArtistLabel.text);
+    BOOL needTitle = YTMUIsMetadataJunkText(self.landscapeTitleLabel.text) ||
+        [self ytmu_headerTextIsLyricLine:self.landscapeTitleLabel.text];
+    BOOL needArtist = YTMUIsMetadataJunkText(self.landscapeArtistLabel.text) ||
+        [self ytmu_headerTextIsLyricLine:self.landscapeArtistLabel.text];
     if (!needTitle && !needArtist) return;
     // The now-playing VC is the primary source, but it can be swapped out
     // (expanded/collapsed player); the topmost VC covers those cases.
@@ -4669,8 +4934,8 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
         [self ytmu_applyHeaderButtonsForLandscape:YES];
 
         // Sync artwork image whenever it changes
-        if (self.artworkImageView.image && self.landscapeArtImageView.image != self.artworkImageView.image) {
-            self.landscapeArtImageView.image = self.artworkImageView.image;
+        if (self.artworkImageView.image) {
+            YTMUSetThumbnailImage(self, self.artworkImageView.image);
             // Cached/file path bypasses loadArtwork: still sample it (cheap;
             // no-ops when the bright/dark bucket is unchanged).
             [self ytmu_probeArtworkBrightness:self.artworkImageView.image];
@@ -4880,11 +5145,21 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
             if (@available(iOS 11.0, *)) {
                 safeTopP = self.view.safeAreaInsets.top;
                 safeBottomP = self.view.safeAreaInsets.bottom;
+                // Hosted inside the watch view, our own safe area can
+                // read 0 while the status bar still overlays the page
+                // (the time pill sat on the thumbnail). The window's
+                // inset, converted into our coordinates, is the floor.
+                if (self.view.window) {
+                    CGRect inWindow = [self.view convertRect:self.view.bounds toView:nil];
+                    CGFloat windowSafeTop = self.view.window.safeAreaInsets.top
+                        - CGRectGetMinY(inWindow);
+                    if (windowSafeTop > safeTopP) safeTopP = windowSafeTop;
+                }
             }
             self.landscapeArtPanel.hidden = NO;
             self.landscapeInfoPanel.hidden = NO;
-            if (self.artworkImageView.image && self.landscapeArtImageView.image != self.artworkImageView.image) {
-                self.landscapeArtImageView.image = self.artworkImageView.image;
+            if (self.artworkImageView.image) {
+                YTMUSetThumbnailImage(self, self.artworkImageView.image);
                 [self ytmu_probeArtworkBrightness:self.artworkImageView.image];
             }
             CGFloat margin = 16;
@@ -4897,6 +5172,7 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
             // keep the transport inside the bottom safe area.
             self.landscapeArtPanel.frame = self.view.bounds;
             self.landscapeArtImageView.frame = CGRectMake(margin, coverY, coverS, coverS);
+            self.landscapeArtImageView.contentMode = UIViewContentModeScaleAspectFill;
             self.landscapeArtImageView.layer.cornerRadius = 10;
             self.landscapeArtImageView.layer.masksToBounds = YES;
             self.landscapeArtImageView.clipsToBounds = YES;
@@ -5246,31 +5522,6 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    // Panel morph (up-level): the embedded panel instance scales from a
-    // bottom-anchored .94 spring on appear, mirroring the full player's
-    // whole-page morph. Reduced motion keeps the stock appearance; the
-    // modal paths own their own presentation animations and skip this.
-    if (!UIAccessibilityIsReduceMotionEnabled() && !(self.isModal) && !YTMUIsHostedLyricsVC(self)) {
-        // Compensate position with the anchorPoint change: without it the
-        // whole panel shifts by half its height for the rest of the
-        // session (Build 510's offset bug).
-        CGPoint oldAnchor = self.view.layer.anchorPoint;
-        CGPoint oldPos = self.view.layer.position;
-        self.view.layer.anchorPoint = CGPointMake(.5, 1);
-        self.view.layer.position = CGPointMake(oldPos.x + (oldAnchor.x - .5) * CGRectGetWidth(self.view.bounds),
-                                               oldPos.y + (oldAnchor.y - 1) * CGRectGetHeight(self.view.bounds));
-        self.view.transform = CGAffineTransformMakeScale(.94, .94);
-        self.view.alpha = .85;
-        [UIView animateWithDuration:.45 delay:0 usingSpringWithDamping:.84 initialSpringVelocity:.25
-                            options:UIViewAnimationOptionAllowUserInteraction
-                         animations:^{
-            self.view.transform = CGAffineTransformIdentity;
-            self.view.alpha = 1;
-        } completion:^(__unused BOOL finished) {
-            self.view.layer.anchorPoint = oldAnchor;
-            self.view.layer.position = oldPos;
-        }];
-    }
     // Appearing IS a new open, so the rotate/pref close latch is dropped here:
     // it guards the close, not the lifetime of the instance (the embedded one
     // outlives every close and is reused by the panel).
@@ -5631,7 +5882,7 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
     // The fullscreen card is written first and directly: it must not depend on
     // artworkImageView (or on the layout pointer compare) to show the new
     // song's cover.
-    self.landscapeArtImageView.image = img;
+    YTMUSetThumbnailImage(self, img);
     [UIView transitionWithView:self.artworkImageView duration:0.4 options:UIViewAnimationOptionTransitionCrossDissolve animations:^{
         self.artworkImageView.image = img;
     } completion:nil];
@@ -7875,11 +8126,13 @@ static void __attribute__((unused)) YTMUAttemptFallbackPresent(NSString *resolve
         return;
     }
 
-    // Merged page (Vitine-style): in portrait with the lyrics glass on, the
-    // fallback presentation is a FULLSCREEN page instead of a bottom sheet,
-    // and the player's cover expands into it (snapshot morph below). The
-    // sheet detents/grabber and the landscape auto-fullscreen are untouched;
-    // lyrics glass off restores the stock sheet exactly.
+    // Merged page: in portrait with the lyrics glass on, the fallback
+    // presentation is a FULLSCREEN page instead of a bottom sheet. It
+    // appears instantly: the shared-element morph needs the watch host
+    // (YTMUHostLyricsInPlayer), and without one there is no old
+    // cover-flight/content-fade to fall back to -- that animation is
+    // deleted. Sheet detents/grabber and landscape auto-fullscreen are
+    // untouched; lyrics glass off restores the stock sheet exactly.
     BOOL mergedFullscreen = !YTMUIsInterfaceLandscape() && YTMULGFeatureEnabled(@"lyricsV2Enabled");
     sendDebugLog(mergedFullscreen ? @"[MUSIC] Presenting merged fullscreen lyrics" : @"[MUSIC] Presenting fallback YTMULyricsViewController bottom sheet");
     YTMULyricsViewController *lyricsVC = [[YTMULyricsViewController alloc] init];
@@ -7902,38 +8155,7 @@ static void __attribute__((unused)) YTMUAttemptFallbackPresent(NSString *resolve
     if (tapVideoID) {
         [lyricsVC fetchLyricsForVideo:tapVideoID];
     }
-    BOOL mergedAnimate = mergedFullscreen && !UIAccessibilityIsReduceMotionEnabled();
-    UIImage *coverImage = nil;
-    CGRect coverFrame = CGRectZero;
-    if (mergedAnimate && g_activePlayer.view) {
-        // The player's current cover, largest image view in the player
-        // hierarchy: its window frame is the morph's starting rect.
-        NSMutableArray *stack = [NSMutableArray arrayWithObject:g_activePlayer.view];
-        UIImageView *best = nil;
-        CGFloat bestArea = 0;
-        while (stack.count) {
-            UIView *u = stack.lastObject;
-            [stack removeLastObject];
-            if ([u isKindOfClass:UIImageView.class] && ((UIImageView *)u).image) {
-                CGFloat area = CGRectGetWidth(u.bounds) * CGRectGetHeight(u.bounds);
-                if (CGRectGetWidth(u.bounds) >= 200 && area > bestArea) { best = (UIImageView *)u; bestArea = area; }
-            }
-            [stack addObjectsFromArray:u.subviews];
-        }
-        if (best) {
-            coverImage = best.image;
-            coverFrame = [best convertRect:best.bounds toView:nil];
-        }
-        // Opaque backdrop from the first presented frame; only the
-        // content fades. Whole-view alpha here showed the player
-        // through the page for the length of the fade.
-        lyricsVC.view.alpha = 1;
-        lyricsVC.view.backgroundColor = YTMUBgBaseColor(lyricsVC.view);
-        lyricsVC.view.opaque = YES;
-        YTMUSetLyricsContentAlpha(lyricsVC, 0);
-        [lyricsVC.view layoutIfNeeded];
-    }
-    [top presentViewController:lyricsVC animated:!mergedAnimate completion:^{
+    [top presentViewController:lyricsVC animated:!mergedFullscreen completion:{
         if (!tapVideoID) {
             // The id can land between the tap and the presentation finishing
             // (activation/position hooks lag the mini bar); fetch now instead
@@ -7947,65 +8169,14 @@ static void __attribute__((unused)) YTMUAttemptFallbackPresent(NSString *resolve
                 if (statusLabel) statusLabel.text = @"No video playing";
             }
         }
-        if (!mergedAnimate) return;
-        if (coverImage && !CGRectIsEmpty(coverFrame)) {
-            UIImageView *snap = [[UIImageView alloc] initWithImage:coverImage];
-            snap.contentMode = UIViewContentModeScaleAspectFill;
-            snap.clipsToBounds = YES;
-            snap.userInteractionEnabled = NO;
-            snap.tag = 8901;
-            snap.layer.cornerRadius = 28;
-            snap.layer.cornerCurve = kCACornerCurveContinuous;
-            snap.frame = [lyricsVC.view convertRect:coverFrame fromView:nil];
-            [lyricsVC.view addSubview:snap];
-            // Failsafe: if the presentation/animation is torn down
-            // mid-morph (quick dismiss, rotation), the completion may
-            // never remove the snapshot -- the stuck circle in the
-            // Build 512 screenshot. Guaranteed removal either way.
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [snap removeFromSuperview];
-            });
-            // Reference motion (screen recording): the big cover shrinks
-            // INTO the merged page's thumbnail beside the title while the
-            // page and its lyrics fade in -- not a full-screen snap wash
-            // (that read as a fast pop with a blank frame). The real
-            // thumbnail sits at (20, safeTop+10, 52, 52) in the merged
-            // layout, so the snapshot lands exactly on it and vanishes.
-            CGFloat snapSafeTop = 0;
-            if (@available(iOS 11.0, *)) snapSafeTop = lyricsVC.view.safeAreaInsets.top;
-            CGRect thumbRect = CGRectMake(16, snapSafeTop + 10, 72, 72);
-            // Timings from the reference implementation (Vitrine
-            // PlayerLyrics.x): lyrics fade in over 0.3s after a 0.12s
-            // delay, cover flight is a plain ease (no spring pop).
-            [UIView animateWithDuration:.55 delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                             animations:^{
-                snap.frame = thumbRect;
-                snap.layer.cornerRadius = 10;
-            } completion:^(__unused BOOL finished) { [snap removeFromSuperview]; }];
-            if (lyricsVC.currentIndex >= 0) [lyricsVC ytmu_scrollToRow:lyricsVC.currentIndex instant:YES];
-            [UIView animateWithDuration:.35 delay:.12 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
-                             animations:^{
-                YTMUSetLyricsContentAlpha(lyricsVC, 1);
-            } completion:nil];
-        } else {
-            lyricsVC.view.transform = CGAffineTransformMakeScale(.94, .94);
-            [UIView animateWithDuration:.45 delay:0 usingSpringWithDamping:.86 initialSpringVelocity:.25
-                                options:UIViewAnimationOptionAllowUserInteraction
-                             animations:^{
-                lyricsVC.view.alpha = 1;
-                YTMUSetLyricsContentAlpha(lyricsVC, 1);
-                lyricsVC.view.transform = CGAffineTransformIdentity;
-            } completion:nil];
-        }
     }];
 }
 
-// Same-page lyrics (reference motion): host the lyrics VC inside the
-// watch view instead of presenting it -- the player's own hierarchy
-// stays in place, the cover snapshot shrinks into the thumbnail beside
-// the title, and the lyrics fade in over the player page. Falls back to
-// the fullscreen modal presentation when the watch host cannot be
-// resolved (no parent chain from the caller).
+// Same-page lyrics: host the lyrics VC inside the watch view instead
+// of presenting it -- the player's own hierarchy stays in place and
+// cover + title + artist morph into the merged header while the
+// backdrop crossfades. Falls back to an instant fullscreen modal
+// presentation when the watch host cannot be resolved.
 static void YTMUHostLyricsInPlayer(UIViewController *fromVC) {
     UIViewController *watchVC = nil;
     UIView *host = nil;
@@ -8022,38 +8193,12 @@ static void YTMUHostLyricsInPlayer(UIViewController *fromVC) {
         YTMUAttemptFallbackPresent(vid, 0, YTMUCurrentOrientationGeneration());
         return;
     }
-    YTMULyricsViewController *lyricsVC = [[YTMULyricsViewController alloc] init];
-    lyricsVC.isModal = NO;
-    objc_setAssociatedObject(lyricsVC, &s_ytmuHostedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    g_hostedLyricsVC = lyricsVC;
-    [watchVC addChildViewController:lyricsVC];
-    lyricsVC.view.frame = host.bounds;
-    lyricsVC.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    // Opaque from the first frame; only the content fades in. Fading the
-    // whole view over the live player is what doubled every control.
-    lyricsVC.view.alpha = 1;
-    lyricsVC.view.backgroundColor = YTMUBgBaseColor(lyricsVC.view);
-    lyricsVC.view.opaque = YES;
-    YTMUSetLyricsContentAlpha(lyricsVC, 0);
-    // The native overlay (pause glyph) and footer row go before the
-    // first frame, not after the fade that used to reveal them.
-    YTMUHideHostChromeForLyrics(lyricsVC, host);
-    [host addSubview:lyricsVC.view];
-    [host bringSubviewToFront:lyricsVC.view];
-    [lyricsVC didMoveToParentViewController:watchVC];
-    // Merged layout (header hidden, thumbnail/title placed) must be
-    // settled before anything is visible, not discovered mid-fade.
-    [lyricsVC.view layoutIfNeeded];
-    if (vid.length) [lyricsVC fetchLyricsForVideo:vid];
-    sendDebugLog(@"[MUSIC] same-page lyrics hosted in watch view");
-    if (UIAccessibilityIsReduceMotionEnabled()) {
-        YTMUSetLyricsContentAlpha(lyricsVC, 1);
-        return;
-    }
-    // Cover flight: native cover rect -> merged thumbnail rect.
-    UIImage *coverImage = YTMULGCurrentArtwork();
-    CGRect coverFrame = CGRectZero;
+    // Resolve the shared elements BEFORE our page enters the hierarchy:
+    // the native cover and the title/artist labels under it. Searching
+    // after adding the page could match our own backdrop image view
+    // (full-bounds, >= 240 wide) as the "cover".
     UIView *artworkView = nil;
+    CGRect coverFrame = CGRectZero;
     {
         NSMutableArray *stack = [NSMutableArray arrayWithObject:host];
         NSInteger visits = 0;
@@ -8062,27 +8207,194 @@ static void YTMUHostLyricsInPlayer(UIViewController *fromVC) {
             if (u.tag == 7317 || u.tag == 7319) continue;
             if ([u isKindOfClass:UIImageView.class] && ((UIImageView *)u).image && CGRectGetWidth(u.bounds) >= 240) {
                 artworkView = u;
-                if (!coverImage) coverImage = ((UIImageView *)u).image;
                 break;
             }
             [stack addObjectsFromArray:u.subviews];
         }
         if (artworkView) coverFrame = [artworkView convertRect:artworkView.bounds toView:host];
     }
-    CGFloat safeTop = 0;
-    if (@available(iOS 11.0, *)) safeTop = host.safeAreaInsets.top;
-    CGRect thumbRect = CGRectMake(16, safeTop + 10, 72, 72);
+    UILabel *nativeTitle = nil, *nativeArtist = nil;
+    YTMUFindNativeTitleArtist(host, nil, coverFrame, &nativeTitle, &nativeArtist);
+    // The image actually on screen is the continuity source; the theme
+    // artwork is the fallback when the native view has none.
+    UIImage *coverImage = nil;
+    if ([artworkView isKindOfClass:UIImageView.class]) {
+        coverImage = ((UIImageView *)artworkView).image;
+    }
+    if (!coverImage) coverImage = YTMULGCurrentArtwork();
+
+    YTMULyricsViewController *lyricsVC = [[YTMULyricsViewController alloc] init];
+    lyricsVC.isModal = NO;
+    objc_setAssociatedObject(lyricsVC, &s_ytmuHostedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    g_hostedLyricsVC = lyricsVC;
+    [watchVC addChildViewController:lyricsVC];
+    lyricsVC.view.frame = host.bounds;
+    lyricsVC.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+    if (reduceMotion) {
+        // No morph and no substitute animation: instant settled page.
+        lyricsVC.view.alpha = 1;
+        lyricsVC.view.backgroundColor = YTMUBgBaseColor(lyricsVC.view);
+        lyricsVC.view.opaque = YES;
+        YTMUHideHostChromeForLyrics(lyricsVC, host);
+        [host addSubview:lyricsVC.view];
+        [host bringSubviewToFront:lyricsVC.view];
+        [lyricsVC didMoveToParentViewController:watchVC];
+        [lyricsVC.view layoutIfNeeded];
+        if (vid.length) [lyricsVC fetchLyricsForVideo:vid];
+        sendDebugLog(@"[MUSIC] same-page lyrics hosted in watch view (reduce motion, instant)");
+        return;
+    }
+    // Same-page morph staging (Spotify model): one surface, two
+    // layout states, ~0.38s. Backdrop tint morphs with the cover,
+    // cover/title/artist move as shared elements, transport/progress
+    // chrome is anchored at its final frames from the first frame,
+    // and the lyrics region expands blur-to-sharp. Native views the
+    // snapshots replace are hidden before the first frame so nothing
+    // double-exposes.
+    NSMutableDictionary *state = YTMUMorphState(lyricsVC, YES);
+    NSInteger gen = [state[@"morphGen"] integerValue] + 1;
+    state[@"morphGen"] = @(gen);
     if (coverImage && !CGRectIsEmpty(coverFrame)) {
-        // Closing flies this exact rect back; record it now while the
-        // native cover geometry is known.
-        NSMutableDictionary *state = YTMUTransitionState(lyricsVC, YES);
+        // Closing flies these exact rects back; record them now while
+        // the native geometry is known.
         state[@"coverImage"] = coverImage;
         state[@"coverFrame"] = [NSValue valueWithCGRect:coverFrame];
-        UIImageView *snap = [[UIImageView alloc] initWithImage:coverImage];
+    }
+    if (nativeTitle) {
+        state[@"titleFrame"] = [NSValue valueWithCGRect:
+            [nativeTitle convertRect:nativeTitle.bounds toView:host]];
+    }
+    if (nativeArtist) {
+        state[@"artistFrame"] = [NSValue valueWithCGRect:
+            [nativeArtist convertRect:nativeArtist.bounds toView:host]];
+    }
+    lyricsVC.view.alpha = 1;
+    lyricsVC.view.backgroundColor = [UIColor clearColor];
+    lyricsVC.view.opaque = NO;
+    lyricsVC.view.tag = 8902;   // morphing: V2 must not reset blur alpha
+    YTMUHideHostChromeForLyrics(lyricsVC, host);
+    NSMutableArray *nativeViews = [NSMutableArray array];
+    if (artworkView) [nativeViews addObject:artworkView];
+    if (nativeTitle) [nativeViews addObject:nativeTitle];
+    if (nativeArtist) [nativeViews addObject:nativeArtist];
+    YTMUHideNativeViewsForLyrics(lyricsVC, nativeViews);
+    [host addSubview:lyricsVC.view];
+    [host bringSubviewToFront:lyricsVC.view];
+    [lyricsVC didMoveToParentViewController:watchVC];
+    // Merged layout (header hidden, thumbnail/title placed) must be
+    // settled before anything is visible, not discovered mid-flight.
+    [lyricsVC.view layoutIfNeeded];
+    if (nativeTitle) {
+        state[@"titleScale"] = @(nativeTitle.font.pointSize /
+            MAX(1.0, lyricsVC.landscapeTitleLabel.font.pointSize));
+    }
+    if (nativeArtist) {
+        state[@"artistScale"] = @(nativeArtist.font.pointSize /
+            MAX(1.0, lyricsVC.landscapeArtistLabel.font.pointSize));
+    }
+    if (vid.length) [lyricsVC fetchLyricsForVideo:vid];
+    sendDebugLog(@"[MUSIC] same-page lyrics hosted in watch view");
+    // Seed an empty header from the native labels the snapshots are
+    // standing in for: the header shows the song from the first frame
+    // even before the stream meta lands.
+    if (!lyricsVC.landscapeTitleLabel.text.length && nativeTitle.text.length) {
+        lyricsVC.landscapeTitleLabel.text = nativeTitle.text;
+    }
+    if (!lyricsVC.landscapeArtistLabel.text.length && nativeArtist.text.length) {
+        lyricsVC.landscapeArtistLabel.text = nativeArtist.text;
+    }
+    // Final header geometry from the settled layout (safe-area
+    // correct), in host coordinates: snapshots land exactly on it.
+    CGRect thumbRect = [lyricsVC.landscapeArtImageView
+        convertRect:lyricsVC.landscapeArtImageView.bounds toView:host];
+    CGRect titleFinal = [lyricsVC.landscapeTitleLabel
+        convertRect:lyricsVC.landscapeTitleLabel.bounds toView:host];
+    CGRect artistFinal = [lyricsVC.landscapeArtistLabel
+        convertRect:lyricsVC.landscapeArtistLabel.bounds toView:host];
+    // Record backdrop alphas (blur sits at .82 under the glass hook)
+    // and stage every group at its morph start.
+    NSMutableArray *backdropAlphas = [NSMutableArray array];
+    for (UIView *v in YTMUBackdropViews(lyricsVC)) {
+        [backdropAlphas addObject:@(v.alpha)];
+        v.alpha = 0;
+    }
+    lyricsVC.tableView.alpha = 0;
+    lyricsVC.tableView.transform = CGAffineTransformConcat(
+        CGAffineTransformMakeScale(.98, .98),
+        CGAffineTransformMakeTranslation(0, 12));
+    // Anchored chrome stays put from the first frame (see above).
+    lyricsVC.landscapeInfoPanel.alpha = 1;
+    lyricsVC.landscapeInfoPanel.transform = CGAffineTransformIdentity;
+    lyricsVC.landscapeExitButton.alpha = 1;
+    lyricsVC.landscapeArtImageView.alpha = 0;
+    lyricsVC.landscapeTitleLabel.alpha = 0;
+    lyricsVC.landscapeArtistLabel.alpha = 0;
+    if (lyricsVC.currentIndex >= 0) [lyricsVC ytmu_scrollToRow:lyricsVC.currentIndex instant:YES];
+
+    // Lyrics region expands blur-to-sharp: a blur veil over the table
+    // only, clearing as the region settles. Removed on landing.
+    UIVisualEffectView *lyricsBlur = [[UIVisualEffectView alloc]
+        initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleRegular]];
+    lyricsBlur.frame = lyricsVC.tableView.frame;
+    lyricsBlur.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+                                  UIViewAutoresizingFlexibleHeight;
+    lyricsBlur.userInteractionEnabled = NO;
+    [lyricsVC.view addSubview:lyricsBlur];
+    __weak YTMULyricsViewController *weakVC = lyricsVC;
+    void (^finishOpen)(void) = ^{
+        NSMutableDictionary *st = YTMUMorphState(weakVC, NO);
+        if (!weakVC || [st[@"morphGen"] integerValue] != gen) return;
+        // Landing frame: real header on, snapshots off, backdrop
+        // settled opaque -- one frame, no pop between them.
+        weakVC.landscapeArtImageView.alpha = 1;
+        weakVC.landscapeTitleLabel.alpha = 1;
+        weakVC.landscapeArtistLabel.alpha = 1;
+        weakVC.tableView.alpha = 1;
+        weakVC.tableView.transform = CGAffineTransformIdentity;
+        weakVC.landscapeInfoPanel.alpha = 1;
+        weakVC.landscapeInfoPanel.transform = CGAffineTransformIdentity;
+        weakVC.landscapeExitButton.alpha = 1;
+        NSArray *backdrop = YTMUBackdropViews(weakVC);
+        for (NSUInteger i = 0; i < backdrop.count; i++) {
+            CGFloat target = i < backdropAlphas.count
+                ? [backdropAlphas[i] doubleValue] : 1;
+            ((UIView *)backdrop[i]).alpha = target;
+        }
+        weakVC.view.backgroundColor = YTMUBgBaseColor(weakVC.view);
+        weakVC.view.opaque = YES;
+        weakVC.view.tag = 0;
+        [lyricsBlur removeFromSuperview];
+        YTMURemoveMorphSnapshots(host);
+    };
+    // Backdrop crossfade over the flight, from the player's backdrop.
+    [UIView animateWithDuration:.38 delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+        NSArray *backdrop = YTMUBackdropViews(weakVC);
+        for (NSUInteger i = 0; i < backdrop.count; i++) {
+            CGFloat target = i < backdropAlphas.count
+                ? [backdropAlphas[i] doubleValue] : 1;
+            ((UIView *)backdrop[i]).alpha = target;
+        }
+    } completion:^(__unused BOOL f) { finishOpen(); }];
+    // No chrome animation at all: anchored transport/progress/exit
+    // were already at their final frames from the first frame.
+    // Lyrics region expands blur-to-sharp in step with the cover.
+    [UIView animateWithDuration:.3 delay:.08 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+        weakVC.tableView.alpha = 1;
+        weakVC.tableView.transform = CGAffineTransformIdentity;
+        lyricsBlur.effect = nil;   // blur-to-sharp
+    } completion:nil];
+    // Shared elements: cover shrinks to the thumbnail, title/artist
+    // travel with it to the header.
+    if (coverImage && !CGRectIsEmpty(coverFrame) && !CGRectIsEmpty(thumbRect)) {
+        UIImageView *snap = [[UIImageView alloc]
+            initWithImage:YTMUSquareArtImage(coverImage)];
         snap.contentMode = UIViewContentModeScaleAspectFill;
         snap.clipsToBounds = YES;
         snap.userInteractionEnabled = NO;
-        snap.tag = 8901;
+        snap.tag = 8911;
         snap.layer.cornerRadius = 12;
         snap.layer.cornerCurve = kCACornerCurveContinuous;
         snap.frame = coverFrame;
@@ -8090,21 +8402,41 @@ static void YTMUHostLyricsInPlayer(UIViewController *fromVC) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [snap removeFromSuperview];
         });
-        [UIView animateWithDuration:.55 delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+        [UIView animateWithDuration:.38 delay:0 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                          animations:^{
             snap.frame = thumbRect;
             snap.layer.cornerRadius = 10;
-        } completion:^(__unused BOOL f) { [snap removeFromSuperview]; }];
+        } completion:nil];
+    } else {
+        [UIView animateWithDuration:.3 delay:.08 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            weakVC.landscapeArtImageView.alpha = 1;
+        } completion:nil];
     }
-    // Content (chrome + table together, so title/controls/lyrics arrive
-    // as one page) fades over the already-opaque backdrop. The table's
-    // scroll position was settled by the layout pass above, before it
-    // became visible, so it cannot jump after the fade.
-    if (lyricsVC.currentIndex >= 0) [lyricsVC ytmu_scrollToRow:lyricsVC.currentIndex instant:YES];
-    [UIView animateWithDuration:.35 delay:.12 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
-                     animations:^{
-        YTMUSetLyricsContentAlpha(lyricsVC, 1);
-    } completion:nil];
+    UILabel *titleSnap = nil, *artistSnap = nil;
+    if (nativeTitle) {
+        titleSnap = YTMUMakeHeaderSnapshot(lyricsVC.landscapeTitleLabel,
+            lyricsVC.landscapeTitleLabel.text, titleFinal,
+            [state[@"titleFrame"] CGRectValue],
+            [state[@"titleScale"] doubleValue] ?: 1, 8913, host);
+        YTMUAnimateHeaderSnapshot(titleSnap, titleFinal, 1);
+    }
+    if (nativeArtist) {
+        artistSnap = YTMUMakeHeaderSnapshot(lyricsVC.landscapeArtistLabel,
+            lyricsVC.landscapeArtistLabel.text, artistFinal,
+            [state[@"artistFrame"] CGRectValue],
+            [state[@"artistScale"] doubleValue] ?: 1, 8914, host);
+        YTMUAnimateHeaderSnapshot(artistSnap, artistFinal, 1);
+    }
+    if (!titleSnap || !artistSnap) {
+        // No native frame to fly from: the header fades in at its
+        // final spot as the cover lands, never before it.
+        [UIView animateWithDuration:.3 delay:.08 options:UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            if (!titleSnap) weakVC.landscapeTitleLabel.alpha = 1;
+            if (!artistSnap) weakVC.landscapeArtistLabel.alpha = 1;
+        } completion:nil];
+    }
 }
 
 void openLyricsFromViewController(UIViewController *parentVC) {
