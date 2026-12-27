@@ -254,7 +254,7 @@ static UIColor *YTMULyricFill(UIView *refView) {
 // affordance, so its track is 5pt with a 10pt knob; the volume slider is
 // secondary and must read quieter than it (3pt track, 14pt thumb) -- the
 // stock MPVolumeView pill thumb was the loudest thing in the bottom stack.
-static const CGFloat kYTMUSeekTrackHeight = 5.0;
+static const CGFloat kYTMUSeekTrackHeight = 6.0;
 static const CGFloat kYTMUSeekKnobSize = 10.0;
 static const CGFloat kYTMUVolumeThumbSize = 14.0;
 static const CGFloat kYTMUVolumeTrackHeight = 3.0;
@@ -3118,7 +3118,7 @@ static void YTMUSetPlayButtonPlaying(UIButton *button, BOOL playing, UIView *ref
     button.backgroundColor = [UIColor clearColor];
     button.tintColor = (light ? [UIColor blackColor] : [UIColor whiteColor]);
     if (@available(iOS 13.0, *)) {
-        UIImageSymbolConfiguration *pcfg = [UIImageSymbolConfiguration configurationWithPointSize:28 weight:UIImageSymbolWeightSemibold];
+        UIImageSymbolConfiguration *pcfg = [UIImageSymbolConfiguration configurationWithPointSize:32 weight:UIImageSymbolWeightSemibold];
         UIImage *img = [[UIImage systemImageNamed:playing ? @"pause.fill" : @"play.fill"] imageWithConfiguration:pcfg];
         if (img) {
             [button setImage:img forState:UIControlStateNormal];
@@ -3136,7 +3136,7 @@ static void YTMUSetTransportIcons(UIButton *prevButton, UIButton *nextButton, UI
         // triangle); plain backward/forward.fill are the double-triangle
         // rewind/fast-forward pair and read as seek, not skip. Fall back to
         // them only where the .end symbols do not exist.
-        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIImageSymbolWeightSemibold];
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:26 weight:UIImageSymbolWeightSemibold];
         UIImage *prev = [[UIImage systemImageNamed:@"backward.end.fill"] imageWithConfiguration:cfg]
             ?: [[UIImage systemImageNamed:@"backward.fill"] imageWithConfiguration:cfg];
         UIImage *next = [[UIImage systemImageNamed:@"forward.end.fill"] imageWithConfiguration:cfg]
@@ -3800,11 +3800,11 @@ static void YTMUAnimateHeaderSnapshot(UILabel *snap, CGRect toFrame,
 // (g_activePlayer, g_currentVideoID, g_currentPlaybackTime,
 // YTMUSongDidChange, YTMULyricsDidLoad, YTMUSeekToTime).
 //
-// Deliberately NOT carried over from the controller page (they were
-// controller-shaped UI, not merged-page UI): provider menu/switcher,
-// retranslate, offset stepper, FPS meter, typewriter translation
-// reveal (streamed tline rows still land, just without the letter
-// mask), taptic stream toggle. Translation, romanization, cue wipe,
+// Provider menu/switcher, retranslate, offset stepper, FPS meter,
+// typewriter translation reveal and the taptic toggle live in the
+// merged view's utility row (ported 2026-12-27 at Chiu's request),
+// plus a Spotify-style like button in the header. Translation,
+// romanization, cue wipe,
 // word wipe, break dots, duet alignment/marker and tap-to-seek all
 // ride the shared configure/tick code and are present.
 @interface YTMUMergedLyricsView : UIView <UITableViewDelegate, UITableViewDataSource, YTMULyricsSurface>
@@ -3852,6 +3852,25 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
 @property (nonatomic, strong) UIButton *lyricButton;
 @property (nonatomic, strong) UIButton *queueButton;
 @property (nonatomic, strong) UIButton *singButton;
+@property (nonatomic, strong) UIButton *likeButton;
+@property (nonatomic, assign) BOOL liked;
+@property (nonatomic, strong) UIView *utilityGlass;
+@property (nonatomic, strong) UIButton *providerPrevButton;
+@property (nonatomic, strong) UIButton *providerButton;
+@property (nonatomic, strong) UIButton *providerNextButton;
+@property (nonatomic, strong) UIButton *retranslateButton;
+@property (nonatomic, strong) UIButton *offsetMinusButton;
+@property (nonatomic, strong) UIButton *offsetValueButton;
+@property (nonatomic, strong) UIButton *offsetPlusButton;
+@property (nonatomic, strong) UIButton *tapticButton;
+@property (nonatomic, strong) UILabel *fpsLabel;
+@property (nonatomic, strong) NSArray *providerNames;
+@property (nonatomic, assign) NSInteger providerIndex;
+@property (nonatomic, copy) NSString *lastProvider;
+@property (nonatomic, strong) NSMutableDictionary *typeRows;
+@property (nonatomic, assign) NSInteger fpsTicks;
+@property (nonatomic, assign) NSTimeInterval fpsWindowStart;
+@property (nonatomic, assign) float lastVolume;
 @property (nonatomic, strong) UIView *transportGlass;
 @property (nonatomic, strong) UIView *closeGlass;
 @property (nonatomic, strong) UIView *lyricGlass;
@@ -3961,7 +3980,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     self.thumbView.contentMode = UIViewContentModeScaleAspectFill;
     self.thumbView.clipsToBounds = YES;
     self.thumbView.backgroundColor = YTMULyricFill(self);
-    self.thumbView.layer.cornerRadius = 10;
+    self.thumbView.layer.cornerRadius = 7;
     self.thumbView.layer.cornerCurve = kCACornerCurveContinuous;
     self.thumbView.layer.masksToBounds = YES;
     self.thumbView.layer.borderWidth = 0.75;
@@ -3970,20 +3989,23 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     [self addSubview:self.thumbView];
 
     self.titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.titleLabel.font = [UIFont boldSystemFontOfSize:15];
+    self.titleLabel.font = [UIFont systemFontOfSize:22 weight:UIFontWeightSemibold];
     self.titleLabel.numberOfLines = 1;
     self.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [self addSubview:self.titleLabel];
 
     self.artistLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.artistLabel.font = [UIFont systemFontOfSize:12];
+    self.artistLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
     self.artistLabel.numberOfLines = 1;
     self.artistLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [self addSubview:self.artistLabel];
 
     self.closeButton = [UIButton buttonWithType:UIButtonTypeSystem];
     if (@available(iOS 13.0, *)) {
-        UIImage *xmark = [UIImage systemImageNamed:@"xmark"];
+        UIImageSymbolConfiguration *xCfg = [UIImageSymbolConfiguration
+            configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold];
+        UIImage *xmark = [[UIImage systemImageNamed:@"xmark"]
+            imageWithConfiguration:xCfg];
         if (xmark) [self.closeButton setImage:xmark forState:UIControlStateNormal];
     }
     if (!self.closeButton.imageView.image) {
@@ -4093,6 +4115,74 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     singBadge.hidden = YES;
     [self.singButton addSubview:singBadge];
 
+    // Like, Spotify header style: plus-in-circle, check when liked.
+    // Toggle forwards to the native ELM like chip when reachable;
+    // per-video persisted state is the optimistic display/fallback.
+    self.likeButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.likeButton.accessibilityLabel = @"Like";
+    [self.likeButton addTarget:self action:@selector(ytmu_likeTapped:)
+              forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:self.likeButton];
+
+    // Utility row: provider switcher, retranslate, offset stepper,
+    // taptic toggle -- the controller page's toolbar, merged-shaped.
+    self.providerPrevButton = [self ytmu_bottomButtonWithImage:@"chevron.left"
+        fallback:@"<" label:@"Previous lyric provider"
+        action:@selector(ytmu_providerStepTapped:)];
+    self.providerPrevButton.tag = -1;
+    self.providerButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.providerButton.titleLabel.font =
+        [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    self.providerButton.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self.providerButton setTitle:@"provider" forState:UIControlStateNormal];
+    self.providerButton.accessibilityLabel = @"Lyric providers";
+    [self.providerButton addTarget:self action:@selector(ytmu_providerMenuTapped:)
+                  forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:self.providerButton];
+    self.providerNextButton = [self ytmu_bottomButtonWithImage:@"chevron.right"
+        fallback:@">" label:@"Next lyric provider"
+        action:@selector(ytmu_providerStepTapped:)];
+    self.providerNextButton.tag = 1;
+    self.retranslateButton = [self ytmu_bottomButtonWithImage:@"globe"
+        fallback:@"T" label:@"Retranslate lyrics"
+        action:@selector(ytmu_retranslateTapped:)];
+    self.offsetMinusButton = [self ytmu_bottomButtonWithImage:@"minus"
+        fallback:@"-" label:@"Lyrics earlier"
+        action:@selector(ytmu_offsetStepTapped:)];
+    self.offsetMinusButton.tag = -1;
+    self.offsetValueButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.offsetValueButton.titleLabel.font =
+        [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
+    self.offsetValueButton.accessibilityLabel = @"Lyrics offset, long press to reset";
+    [self.offsetValueButton addTarget:self action:@selector(ytmu_offsetValueTapped:)
+                     forControlEvents:UIControlEventTouchUpInside];
+    UILongPressGestureRecognizer *offsetReset =
+        [[UILongPressGestureRecognizer alloc] initWithTarget:self
+            action:@selector(ytmu_offsetResetLongPress:)];
+    [self.offsetValueButton addGestureRecognizer:offsetReset];
+    [self addSubview:self.offsetValueButton];
+    self.offsetPlusButton = [self ytmu_bottomButtonWithImage:@"plus"
+        fallback:@"+" label:@"Lyrics later"
+        action:@selector(ytmu_offsetStepTapped:)];
+    self.offsetPlusButton.tag = 1;
+    self.tapticButton = [self ytmu_bottomButtonWithImage:@"waveform"
+        fallback:@"~" label:@"Taptic speaker"
+        action:@selector(ytmu_tapticTapped:)];
+
+    self.fpsLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.fpsLabel.font =
+        [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightMedium];
+    self.fpsLabel.hidden = YES;
+    self.fpsLabel.userInteractionEnabled = NO;
+    [self addSubview:self.fpsLabel];
+    self.lastVolume = -1;
+    self.providerIndex = -1;
+    self.typeRows = [NSMutableDictionary dictionary];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+        selector:@selector(ytmu_volumeChanged:)
+            name:@"AVSystemController_SystemVolumeDidChangeNotification"
+          object:nil];
+
     // Glass containers behind the bare glyphs (song glass tokens;
     // LyricsLiquidGlassV2 framed these for the controller page).
     self.transportGlass = [self ytmu_glassBackdrop];
@@ -4100,6 +4190,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     self.lyricGlass = [self ytmu_glassBackdrop];
     self.queueGlass = [self ytmu_glassBackdrop];
     self.singGlass = [self ytmu_glassBackdrop];
+    self.utilityGlass = [self ytmu_glassBackdrop];
 
     [[NSNotificationCenter defaultCenter] addObserver:self
         selector:@selector(ytmu_songDidChange:) name:@"YTMUSongDidChange" object:nil];
@@ -4129,7 +4220,10 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
                                   action:(SEL)action {
     UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
     if (@available(iOS 13.0, *)) {
-        UIImage *img = [UIImage systemImageNamed:imageName];
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration
+            configurationWithPointSize:20 weight:UIImageSymbolWeightMedium];
+        UIImage *img = [[UIImage systemImageNamed:imageName]
+            imageWithConfiguration:cfg];
         if (img) [b setImage:img forState:UIControlStateNormal];
     }
     if (!b.imageView.image) [b setTitle:fallback forState:UIControlStateNormal];
@@ -4171,7 +4265,11 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     self.artistLabel.textColor = YTMULyricInk(0.6, 0.6, self);
     self.emptyLabel.textColor = YTMULyricInk(0.75, 0.75, self);
     for (UIButton *b in @[self.closeButton, self.prevButton, self.nextButton,
-                          self.lyricButton, self.queueButton]) {
+                          self.lyricButton, self.queueButton,
+                          self.providerPrevButton, self.providerButton,
+                          self.providerNextButton, self.retranslateButton,
+                          self.offsetMinusButton, self.offsetValueButton,
+                          self.offsetPlusButton]) {
         b.tintColor = ink;
         [b setTitleColor:ink forState:UIControlStateNormal];
     }
@@ -4182,8 +4280,13 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
                         self.elapsedLabel, self.totalLabel, self);
     YTMUSetPlayButtonPlaying(self.playButton, self.isPlaying, self);
     YTMURefreshMergedSingButton(self.singButton, self);
+    self.fpsLabel.textColor = YTMULyricInk(0.7, 0.75, self);
+    [self ytmu_refreshLikeButton];
+    [self ytmu_refreshTapticButton];
+    [self ytmu_refreshOffsetLabel];
+    [self ytmu_refreshProviderLabel];
     for (UIView *glass in @[self.transportGlass, self.closeGlass, self.lyricGlass,
-                            self.queueGlass, self.singGlass]) {
+                            self.queueGlass, self.singGlass, self.utilityGlass]) {
         glass.backgroundColor = YTMUSongGlassFill(0.28);
         glass.layer.borderColor = YTMUSongGlassBorder(0.38).CGColor;
     }
@@ -4244,18 +4347,24 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
 
     // Merged portrait geometry, same numbers the controller page was
     // screenshot-tuned with: 72pt cover, anchored bottom stack.
-    CGFloat margin = 16;
+    // Spotify proportions (measured from Chiu's recordings, pt):
+    // 28 side margin, 72 thumb radius 7, 18 gap, title 22/artist 16,
+    // like + close 44 circles at right, transport centres 92 apart.
+    CGFloat margin = 28;
     CGFloat coverS = 72;
     CGFloat coverY = safeTop + 10;
     self.thumbView.frame = CGRectMake(margin, coverY, coverS, coverS);
-    CGFloat infoX = margin + coverS + 12;
-    CGFloat infoY = coverY + 2;
-    CGFloat titleW = MAX(0., W - infoX - margin - 44);
-    self.titleLabel.frame = CGRectMake(infoX, infoY, titleW, 22);
-    self.artistLabel.frame = CGRectMake(infoX, infoY + 24, titleW, 16);
-    self.closeButton.frame = CGRectMake(W - margin - 32, coverY, 32, 32);
+    CGFloat infoX = margin + coverS + 18;
+    CGFloat infoY = coverY + 6;
+    CGFloat titleW = MAX(0., W - infoX - margin - 96);
+    self.titleLabel.frame = CGRectMake(infoX, infoY, titleW, 28);
+    self.artistLabel.frame = CGRectMake(infoX, infoY + 30, titleW, 20);
+    self.closeButton.frame = CGRectMake(W - margin - 44, coverY + 14, 44, 44);
+    self.likeButton.frame = CGRectMake(W - margin - 44 - 48, coverY + 14, 44, 44);
+    self.fpsLabel.frame = CGRectMake(margin, coverY + coverS + 4, 140, 20);
+    if (!self.fpsLabel.hidden) [self bringSubviewToFront:self.fpsLabel];
 
-    CGFloat iconS = 44, playD = 44, tGap = 34;
+    CGFloat iconS = 48, playD = 48, tGap = 44;
     CGFloat transH = playD;
     CGFloat volH = 26;
     CGFloat bottomRowH = 44;
@@ -4269,10 +4378,26 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
                                        transY, iconS, iconS);
 
     CGFloat trackW = W - margin * 2;
-    CGFloat trackY = transY - 30;
-    CGFloat timesY = trackY - 20;
+    CGFloat trackY = transY - 34;
+    CGFloat timesY = trackY + 10;
     self.elapsedLabel.frame = CGRectMake(margin, timesY, 64, 16);
     self.totalLabel.frame = CGRectMake(W - margin - 64, timesY, 64, 16);
+    // Utility row pill above the seek bar.
+    CGFloat utilH = 38, utilY = trackY - utilH - 14;
+    CGFloat ux = margin;
+    CGFloat uBtn = 36;
+    self.providerPrevButton.frame = CGRectMake(ux, utilY, uBtn, utilH); ux += uBtn;
+    CGFloat provW = MAX(64., trackW * 0.26);
+    self.providerButton.frame = CGRectMake(ux, utilY, provW, utilH); ux += provW;
+    self.providerNextButton.frame = CGRectMake(ux, utilY, uBtn, utilH); ux += uBtn + 6;
+    self.retranslateButton.frame = CGRectMake(ux, utilY, uBtn, utilH); ux += uBtn + 6;
+    self.offsetMinusButton.frame = CGRectMake(ux, utilY, uBtn, utilH); ux += uBtn;
+    self.offsetValueButton.frame = CGRectMake(ux, utilY, 58, utilH); ux += 58;
+    self.offsetPlusButton.frame = CGRectMake(ux, utilY, uBtn, utilH); ux += uBtn + 6;
+    self.tapticButton.frame = CGRectMake(W - margin - uBtn, utilY, uBtn, utilH);
+    [self ytmu_frameGlass:self.utilityGlass
+                    frame:CGRectMake(margin - 6, utilY, trackW + 12, utilH)
+                    below:self.providerPrevButton];
     self.progressTrack.frame = CGRectMake(margin, trackY, trackW,
                                           kYTMUSeekTrackHeight);
     self.seekHitView.frame = CGRectMake(margin, trackY - 14, trackW, 32);
@@ -4294,8 +4419,10 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     }
 
     CGFloat botY = volY + volH + 12;
-    self.lyricButton.frame = CGRectMake(margin, botY, bottomRowH, bottomRowH);
-    self.queueButton.frame = CGRectMake(W - margin - bottomRowH, botY,
+    CGFloat botScale = W / 428.0;
+    self.lyricButton.frame = CGRectMake(87 * botScale - bottomRowH / 2.0, botY,
+                                        bottomRowH, bottomRowH);
+    self.queueButton.frame = CGRectMake(341 * botScale - bottomRowH / 2.0, botY,
                                         bottomRowH, bottomRowH);
     self.singButton.hidden = !YTMUSingUnlocked();
     self.singButton.frame = CGRectMake((W - bottomRowH) / 2.0, botY,
@@ -4310,21 +4437,21 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     [self ytmu_frameGlass:self.transportGlass frame:CGRectInset(trio, -14, -6)
                     below:self.prevButton];
     [self ytmu_frameGlass:self.closeGlass
-                    frame:CGRectInset(self.closeButton.frame, -4, -4)
+                    frame:self.closeButton.frame
                     below:self.closeButton];
     [self ytmu_frameGlass:self.lyricGlass
-                    frame:CGRectInset(self.lyricButton.frame, -2, -2)
+                    frame:self.lyricButton.frame
                     below:self.lyricButton];
     [self ytmu_frameGlass:self.queueGlass
-                    frame:CGRectInset(self.queueButton.frame, -2, -2)
+                    frame:self.queueButton.frame
                     below:self.queueButton];
     self.singGlass.hidden = self.singButton.hidden;
     [self ytmu_frameGlass:self.singGlass
-                    frame:CGRectInset(self.singButton.frame, -2, -2)
+                    frame:self.singButton.frame
                     below:self.singButton];
 
     CGFloat tableTop = coverY + coverS + 16;
-    CGFloat tableH = MAX(0., (timesY - 8) - tableTop);
+    CGFloat tableH = MAX(0., (utilY - 8) - tableTop);
     self.tableView.frame = CGRectMake(0, tableTop, W, tableH);
     self.emptyLabel.frame = CGRectMake(margin, tableTop, trackW, tableH);
     [self ytmu_updateEmptyState];
@@ -4816,6 +4943,8 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     if (!g_lyricsCache) g_lyricsCache = [[NSMutableDictionary alloc] init];
     self.videoID = videoID;
     self.artworkVideoID = videoID;
+    [self ytmu_refreshLikeForCurrentVideo];
+    [self ytmu_refreshOffsetLabel];
     [self ytmu_requestArtworkOnce:videoID];
     [self ytmu_updateMetadata];
     if (g_lyricsCache[videoID]) {
@@ -4975,8 +5104,24 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     if ([name isEqualToString:@"pdata"]) {
         NSArray *entries = json[@"providers"];
         if ([json[@"found"] boolValue] &&
-            [entries isKindOfClass:[NSArray class]] && entries.count)
+            [entries isKindOfClass:[NSArray class]] && entries.count) {
             YTMUProviderLyricsStore(videoID, entries);
+            NSMutableArray *names = [NSMutableArray array];
+            for (id entry in entries) {
+                if (![entry isKindOfClass:[NSDictionary class]]) continue;
+                id n = entry[@"provider"] ?: entry[@"name"] ?: entry[@"source"];
+                if ([n isKindOfClass:[NSString class]] &&
+                    ((NSString *)n).length && ![names containsObject:n])
+                    [names addObject:n];
+            }
+            if (names.count) {
+                self.providerNames = names;
+                if (self.lastProvider)
+                    self.providerIndex =
+                        [names indexOfObject:self.lastProvider];
+                [self ytmu_refreshProviderLabel];
+            }
+        }
         return;
     }
     if ([name isEqualToString:@"lyrics"]) {
@@ -5000,8 +5145,14 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
             g_lyricsCache[videoID] = lyrics;
             if (stable) YTMULyricsCacheSave(videoID, lyrics);
         }
+        id src = json[@"source"] ?: json[@"provider"];
+        if ([src isKindOfClass:[NSString class]] && ((NSString *)src).length) {
+            self.lastProvider = src;
+            [self ytmu_refreshProviderLabel];
+        }
         BOOL firstPaint = (self.lyrics.count == 0);
         [self ytmu_applyLyrics:lyrics forVideoID:videoID];
+        if (stable) [self ytmu_endRetranslate:YES];
         if (firstPaint) {
             [[NSNotificationCenter defaultCenter]
                 postNotificationName:@"YTMULyricsDidLoad" object:videoID
@@ -5016,6 +5167,9 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
         if (row < 0 || row >= (NSInteger)self.lyrics.count) return;
         NSDictionary *line = self.lyrics[row];
         if (![line isKindOfClass:[NSDictionary class]]) return;
+        NSString *oldTranslated =
+            [line[@"translated"] isKindOfClass:[NSString class]]
+                ? line[@"translated"] : @"";
         NSMutableDictionary *updated = [line mutableCopy];
         if (((NSString *)text).length) updated[@"translated"] = text;
         else [updated removeObjectForKey:@"translated"];
@@ -5032,6 +5186,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
             !YTMUIsInstrumentalLyric(updated)) {
             cell.transLabel.text = text;
             cell.transLabel.hidden = NO;
+            [self ytmu_typewriterArmRow:row text:text oldText:oldTranslated];
         } else {
             cell.transLabel.text = @"";
             cell.transLabel.hidden = YES;
@@ -5040,6 +5195,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     }
     if ([name isEqualToString:@"done"]) {
         BOOL ok = [json[@"ok"] boolValue];
+        [self ytmu_endRetranslate:ok];
         [self ytmu_cancelStream];
         self.isLoading = NO;
         if ([g_globalLoadingVideoID isEqualToString:videoID])
@@ -5150,6 +5306,11 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
         self.titleLabel.text = @"";
         self.artistLabel.text = @"";
         self.statusText = @"";
+        self.providerNames = nil;
+        self.providerIndex = -1;
+        self.lastProvider = nil;
+        [self.typeRows removeAllObjects];
+        [self ytmu_endRetranslate:NO];
         YTMUResetScrollTracking();
         [self ytmu_fetchLyricsForVideo:videoID];
     });
@@ -5169,11 +5330,329 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     });
 }
 
+#pragma mark - Like / utility row (provider, retranslate, offset, taptic, FPS)
+
+- (void)ytmu_refreshLikeButton {
+    if (!self.likeButton) return;
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration
+            configurationWithPointSize:29 weight:UIImageSymbolWeightMedium];
+        UIImage *img = [[UIImage systemImageNamed:
+            self.liked ? @"checkmark.circle.fill" : @"plus.circle"]
+            imageWithConfiguration:cfg];
+        if (img) [self.likeButton setImage:img forState:UIControlStateNormal];
+    }
+    self.likeButton.tintColor = self.liked
+        ? [UIColor colorWithRed:0.12 green:0.84 blue:0.38 alpha:1.0]
+        : YTMULyricInk(0.9, 0.9, self);
+    self.likeButton.accessibilityLabel = self.liked ? @"Liked" : @"Like";
+}
+- (BOOL)ytmu_persistedLikedForVideo:(NSString *)videoID {
+    if (!videoID.length) return NO;
+    NSDictionary *prefs = [[NSUserDefaults standardUserDefaults]
+        dictionaryForKey:@"YTMUltimate"];
+    return [prefs[[@"like_" stringByAppendingString:videoID]] boolValue];
+}
+- (void)ytmu_setPersistedLiked:(BOOL)liked forVideo:(NSString *)videoID {
+    if (!videoID.length) return;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSMutableDictionary *prefs = [[defaults dictionaryForKey:@"YTMUltimate"]
+        mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSString *key = [@"like_" stringByAppendingString:videoID];
+    if (liked) prefs[key] = @YES; else [prefs removeObjectForKey:key];
+    [defaults setObject:prefs forKey:@"YTMUltimate"];
+}
+// Find the native ELM like chip (hidden with the action row, but its
+// gesture handler still toggles the real account like) and fire it.
+// Returns NO when the chip/handler cannot be identified; the caller
+// then keeps only the persisted visual state and logs it.
+- (BOOL)ytmu_forwardNativeLikeTap {
+    UIView *root = (g_activeNowPlayingVC && g_activeNowPlayingVC.isViewLoaded)
+        ? g_activeNowPlayingVC.view : nil;
+    if (!root) return NO;
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:root];
+    UIView *likeSegment = nil;
+    NSUInteger visits = 0;
+    while (stack.count && visits++ < 4000) {
+        UIView *v = stack.lastObject;
+        [stack removeLastObject];
+        NSString *label = v.accessibilityLabel.lowercaseString ?: @"";
+        NSString *ident = v.accessibilityIdentifier.lowercaseString ?: @"";
+        BOOL dislike = [label containsString:@"dislike"] ||
+                       [ident containsString:@"dislike"] ||
+                       [label containsString:@"不喜歡"];
+        BOOL like = !dislike &&
+            ([label isEqualToString:@"like"] || [ident containsString:@"like"] ||
+             [label isEqualToString:@"喜歡"] || [label isEqualToString:@"已喜歡"]);
+        if (like && v.gestureRecognizers.count) { likeSegment = v; break; }
+        for (UIView *sub in v.subviews) [stack addObject:sub];
+    }
+    if (!likeSegment) {
+        sendDebugLog(@"[MUSIC] like: native ELM chip not identified, persisted state only");
+        return NO;
+    }
+    for (UIGestureRecognizer *gr in likeSegment.gestureRecognizers) {
+        id targets = nil;
+        @try { targets = [gr valueForKey:@"_targets"]; } @catch (__unused id e) {}
+        for (id pair in targets) {
+            id target = nil;
+            @try { target = [pair valueForKey:@"_target"]; } @catch (__unused id e) {}
+            if (target && [target respondsToSelector:@selector(handleTap)]) {
+                sendDebugLog([NSString stringWithFormat:
+                    @"[MUSIC] like: forwarding native ELM tap via %@",
+                    NSStringFromClass([target class])]);
+                [target performSelector:@selector(handleTap)];
+                return YES;
+            }
+        }
+    }
+    sendDebugLog(@"[MUSIC] like: chip found but no handleTap target");
+    return NO;
+}
+- (void)ytmu_likeTapped:(UIButton *)sender {
+    self.liked = !self.liked;
+    [self ytmu_setPersistedLiked:self.liked forVideo:self.videoID];
+    [self ytmu_refreshLikeButton];
+    [self ytmu_forwardNativeLikeTap];
+}
+- (void)ytmu_refreshLikeForCurrentVideo {
+    self.liked = [self ytmu_persistedLikedForVideo:self.videoID];
+    [self ytmu_refreshLikeButton];
+}
+
+- (void)ytmu_refreshProviderLabel {
+    NSString *name = self.lastProvider;
+    if (!name.length && self.providerIndex >= 0 &&
+        self.providerIndex < (NSInteger)self.providerNames.count)
+        name = self.providerNames[self.providerIndex];
+    [self.providerButton setTitle:name.length ? name : @"provider"
+                         forState:UIControlStateNormal];
+    BOOL has = self.providerNames.count > 1;
+    self.providerPrevButton.enabled = has;
+    self.providerNextButton.enabled = has;
+    CGFloat a = has ? 1.0 : 0.35;
+    self.providerPrevButton.alpha = a;
+    self.providerNextButton.alpha = a;
+}
+- (void)ytmu_applyProviderNamed:(NSString *)name {
+    if (!name.length || !self.videoID.length) return;
+    NSArray *lyrics = YTMUProviderLyricsForProvider(self.videoID, name);
+    if (!lyrics.count) {
+        sendDebugLog([NSString stringWithFormat:
+            @"[MUSIC] provider %@ has no RAM lyrics for %@", name, self.videoID]);
+        return;
+    }
+    self.lastProvider = name;
+    self.providerIndex = [self.providerNames indexOfObject:name];
+    [self.typeRows removeAllObjects];
+    [self ytmu_applyLyrics:lyrics forVideoID:self.videoID];
+    [self ytmu_refreshProviderLabel];
+    sendDebugLog([NSString stringWithFormat:@"[MUSIC] provider switched to %@", name]);
+}
+- (void)ytmu_providerStepTapped:(UIButton *)sender {
+    if (self.providerNames.count < 2) return;
+    NSInteger idx = self.providerIndex;
+    if (idx < 0) idx = self.lastProvider
+        ? (NSInteger)[self.providerNames indexOfObject:self.lastProvider] : 0;
+    if (idx == NSNotFound) idx = 0;
+    idx = (idx + sender.tag + (NSInteger)self.providerNames.count) %
+          (NSInteger)self.providerNames.count;
+    [self ytmu_applyProviderNamed:self.providerNames[idx]];
+}
+- (void)ytmu_providerMenuTapped:(UIButton *)sender {
+    if (@available(iOS 14.0, *)) {
+        NSMutableArray *actions = [NSMutableArray array];
+        __weak typeof(self) weakSelf = self;
+        for (NSString *name in self.providerNames) {
+            BOOL current = [name isEqualToString:self.lastProvider];
+            UIAction *a = [UIAction actionWithTitle:name image:nil
+                identifier:nil handler:^(__kindof UIAction *action) {
+                    [weakSelf ytmu_applyProviderNamed:name];
+                }];
+            a.state = current ? UIMenuElementStateOn : UIMenuElementStateOff;
+            [actions addObject:a];
+        }
+        [actions addObject:[UIAction actionWithTitle:@"Auto (reload)"
+            image:nil identifier:nil handler:^(__kindof UIAction *action) {
+                [weakSelf ytmu_forceReloadLyrics];
+            }]];
+        sender.menu = [UIMenu menuWithTitle:@"Lyric providers" children:actions];
+        sender.showsMenuAsPrimaryAction = YES;
+        [sender sendActionsForControlEvents:UIControlEventTouchUpInside];
+    } else {
+        [self ytmu_providerStepTapped:self.providerNextButton];
+    }
+}
+- (void)ytmu_forceReloadLyrics {
+    if (!self.videoID.length) return;
+    [g_lyricsCache removeObjectForKey:self.videoID];
+    YTMUProviderLyricsDrop(self.videoID);
+    self.providerNames = nil;
+    self.providerIndex = -1;
+    self.lastProvider = nil;
+    [self.typeRows removeAllObjects];
+    [self ytmu_refreshProviderLabel];
+    g_globalLoadingInFlight = YES;
+    g_globalLoadingVideoID = self.videoID;
+    g_loadingSince = [NSDate date];
+    self.isLoading = YES;
+    self.statusText = @"Loading...";
+    [self ytmu_updateEmptyState];
+    [self ytmu_openStreamForVideo:self.videoID force:YES];
+}
+
+- (void)ytmu_retranslateTapped:(UIButton *)sender {
+    if (!self.videoID.length || s_retranslateRunning || self.isLoading) return;
+    s_retranslateRunning = YES;
+    self.retranslateButton.alpha = 0.35;
+    self.retranslateButton.enabled = NO;
+    g_globalLoadingInFlight = YES;
+    g_globalLoadingVideoID = self.videoID;
+    g_loadingSince = [NSDate date];
+    self.isLoading = YES;
+    sendDebugLog([NSString stringWithFormat:
+        @"[MUSIC] merged retranslate requested for %@", self.videoID]);
+    [self ytmu_openStreamForVideo:self.videoID force:YES];
+    NSString *videoID = self.videoID;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(45 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (s_retranslateRunning &&
+            [weakSelf.videoID isEqualToString:videoID])
+            [weakSelf ytmu_endRetranslate:NO];
+    });
+}
+- (void)ytmu_endRetranslate:(BOOL)ok {
+    if (!s_retranslateRunning) return;
+    s_retranslateRunning = NO;
+    self.retranslateButton.alpha = 1.0;
+    self.retranslateButton.enabled = YES;
+    sendDebugLog(ok ? @"[MUSIC] merged retranslate done"
+                    : @"[WARN] merged retranslate watchdog/failed");
+}
+
+- (void)ytmu_refreshOffsetLabel {
+    double offset = self.videoID.length
+        ? YTMULyricsManualOffsetForVideoID(self.videoID) : 0;
+    [self.offsetValueButton setTitle:
+        fabs(offset) < 0.05 ? @"±0.0s"
+            : [NSString stringWithFormat:@"%+.1fs", offset]
+        forState:UIControlStateNormal];
+}
+- (void)ytmu_offsetStepTapped:(UIButton *)sender {
+    if (!self.videoID.length) return;
+    double offset = YTMULyricsManualOffsetForVideoID(self.videoID) +
+                    sender.tag * 0.5;
+    offset = MAX(-30.0, MIN(30.0, offset));
+    YTMULyricsSetOffsetForVideoID(self.videoID, offset);
+    [self ytmu_refreshOffsetLabel];
+}
+- (void)ytmu_offsetValueTapped:(UIButton *)sender {
+    [self ytmu_refreshOffsetLabel];
+}
+- (void)ytmu_offsetResetLongPress:(UILongPressGestureRecognizer *)gr {
+    if (gr.state != UIGestureRecognizerStateBegan || !self.videoID.length)
+        return;
+    YTMULyricsSetOffsetForVideoID(self.videoID, 0);
+    [self ytmu_refreshOffsetLabel];
+}
+
+- (void)ytmu_refreshTapticButton {
+    BOOL on = YTMUTapticSpeakerIsActive();
+    self.tapticButton.tintColor = on
+        ? YTMUChromeAccent(0.3, self)
+        : [YTMULyricInk(0.9, 0.9, self) colorWithAlphaComponent:0.55];
+}
+- (void)ytmu_tapticTapped:(UIButton *)sender {
+    if (YTMUTapticSpeakerIsActive()) YTMUTapticSpeakerStop();
+    else YTMUTapticSpeakerPlay();
+    [self ytmu_refreshTapticButton];
+}
+
+- (void)ytmu_volumeChanged:(NSNotification *)notif {
+    if (!YTMULyricsPreference(@"lyricsFpsMeter", YES)) return;
+    id param = notif.userInfo[@"AVSystemController_AudioVolumeNotificationParameter"];
+    float vol = -1;
+    if ([param isKindOfClass:[NSNumber class]]) vol = [param floatValue];
+    else if ([param isKindOfClass:[NSDictionary class]]) {
+        id v = ((NSDictionary *)param)[@"Volume"];
+        if ([v isKindOfClass:[NSNumber class]]) vol = [v floatValue];
+    }
+    if (vol < 0) return;
+    float prev = self.lastVolume;
+    self.lastVolume = vol;
+    if (prev >= 0 && vol < prev - 0.001) {
+        self.fpsLabel.hidden = !self.fpsLabel.hidden;
+        if (!self.fpsLabel.hidden) {
+            self.fpsTicks = 0;
+            self.fpsWindowStart = CACurrentMediaTime();
+            self.fpsLabel.text = @"... fps";
+            [self bringSubviewToFront:self.fpsLabel];
+        }
+        sendDebugLog(@"[FPS] merged readout toggled by volume-down");
+    }
+}
+- (void)ytmu_fpsTick {
+    self.fpsTicks++;
+    NSTimeInterval now = CACurrentMediaTime();
+    if (self.fpsWindowStart == 0) self.fpsWindowStart = now;
+    if (now - self.fpsWindowStart >= 1.0) {
+        NSInteger fps = (NSInteger)(self.fpsTicks /
+                                    MAX(now - self.fpsWindowStart, 0.001));
+        self.fpsTicks = 0;
+        self.fpsWindowStart = now;
+        if (!self.fpsLabel.hidden)
+            self.fpsLabel.text = [NSString stringWithFormat:@"%ld/%ld fps",
+                (long)fps,
+                (long)[UIScreen mainScreen].maximumFramesPerSecond];
+    }
+}
+// Typewriter translation reveal: streamed tline rows type in at
+// YTMUTypewriterCPS() chars/sec through the cell's typeMask, same
+// mechanism as the controller page (LyricsStream.x category).
+- (void)ytmu_typewriterArmRow:(NSInteger)row text:(NSString *)text
+                     oldText:(NSString *)oldText {
+    double cps = YTMUTypewriterCPS();
+    if (cps <= 0 || !text.length) return;
+    NSUInteger common = 0;
+    NSUInteger limit = MIN(text.length, oldText.length);
+    while (common < limit &&
+           [text characterAtIndex:common] == [oldText characterAtIndex:common])
+        common++;
+    if (common >= text.length) return;
+    self.typeRows[@(row)] = [@{@"shown": @(common),
+                               @"total": @(text.length),
+                               @"wall": @(CACurrentMediaTime())} mutableCopy];
+}
+- (void)ytmu_typewriterStep {
+    if (!self.typeRows.count) return;
+    double cps = YTMUTypewriterCPS();
+    NSTimeInterval now = CACurrentMediaTime();
+    for (NSNumber *key in [self.typeRows.allKeys copy]) {
+        NSMutableDictionary *state = self.typeRows[key];
+        double shown = [state[@"shown"] doubleValue] +
+            cps * MAX(0.0, now - [state[@"wall"] doubleValue]);
+        state[@"wall"] = @(now);
+        double total = [state[@"total"] doubleValue];
+        YTMULyricsCell *cell = [self.tableView cellForRowAtIndexPath:
+            [NSIndexPath indexPathForRow:key.integerValue inSection:0]];
+        if (shown >= total) {
+            [cell ytmu_clearType];
+            [self.typeRows removeObjectForKey:key];
+        } else {
+            state[@"shown"] = @(shown);
+            [cell ytmu_setTypeFraction:(CGFloat)(shown / MAX(total, 1.0))];
+        }
+    }
+}
+
 #pragma mark - Tick
 
 - (void)ytmu_tick {
     if (self.closing || !self.window) return;
     self.tickCount++;
+    [self ytmu_fpsTick];
+    [self ytmu_typewriterStep];
     YTMUUpdateProgressViews(self.progressTrack, self.progressFill,
                             self.progressKnob, self.elapsedLabel,
                             self.totalLabel);
@@ -5190,6 +5669,8 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
         YTMURefreshMergedSingButton(self.singButton, self);
         self.singButton.hidden = !YTMUSingUnlocked();
         self.singGlass.hidden = self.singButton.hidden;
+        [self ytmu_refreshTapticButton];
+        [self ytmu_refreshProviderLabel];
     }
     if (!self.isSynced || self.lyrics.count == 0) return;
     double currentTime = 0;
