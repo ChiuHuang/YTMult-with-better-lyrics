@@ -1063,6 +1063,7 @@ static BOOL YTMUTextReadsRightToLeft(NSString *text) {
 // which calls it, and declared here so that call is not an implicit method
 // lookup.
 - (void)ytmu_armWaveOscillation;
+- (void)ytmu_arrivalPop;
 // The break dots' layers, created on first use, and their static placement
 // (size/position only -- the tick owns opacity and scale). Same reason as
 // -ytmu_armWaveOscillation above.
@@ -1080,6 +1081,7 @@ static BOOL YTMUTextReadsRightToLeft(NSString *text) {
 
         self.lyricLabel = [[UILabel alloc] init];
         self.lyricLabel.numberOfLines = 0;
+        self.lyricLabel.lineBreakMode = NSLineBreakByWordWrapping;
         self.lyricLabel.font = [UIFont boldSystemFontOfSize:YTMULyricMainFontSize()];
         self.lyricLabel.textColor = YTMULyricInk(YTMUInactiveLyricAlpha(), YTMUInactiveLyricAlpha(), self.contentView);
         self.lyricLabel.layer.shadowColor = YTMULyricShadow(self.contentView).CGColor;
@@ -1096,6 +1098,7 @@ static BOOL YTMUTextReadsRightToLeft(NSString *text) {
 
         self.wipeLabel = [[UILabel alloc] init];
         self.wipeLabel.numberOfLines = 0;
+        self.wipeLabel.lineBreakMode = NSLineBreakByWordWrapping;
         self.wipeLabel.font = [UIFont boldSystemFontOfSize:YTMULyricMainFontSize()];
         self.wipeLabel.textColor = YTMULGLyricAccent(YTMUBgIsLight(self.contentView));
         // No layer shadow on the reveal layer. There WAS a highlight glow here (see the
@@ -1153,6 +1156,7 @@ static BOOL YTMUTextReadsRightToLeft(NSString *text) {
 
         self.transLabel = [[UILabel alloc] init];
         self.transLabel.numberOfLines = 0;
+        self.transLabel.lineBreakMode = NSLineBreakByWordWrapping;
         self.transLabel.font = [UIFont systemFontOfSize:YTMULyricTransFontSize() weight:UIFontWeightMedium];
         self.transLabel.textColor = YTMULyricInk(YTMUInactiveTransAlpha(), YTMUInactiveTransAlpha(), self.contentView);
         self.transLabel.layer.shadowColor = YTMULyricShadow(self.contentView).CGColor;
@@ -1217,6 +1221,7 @@ static BOOL YTMUTextReadsRightToLeft(NSString *text) {
         // trick singerLabel uses, so a track without either pays nothing.
         self.bgLabel = [[UILabel alloc] init];
         self.bgLabel.numberOfLines = 0;
+        self.bgLabel.lineBreakMode = NSLineBreakByWordWrapping;
         self.bgLabel.font = [UIFont systemFontOfSize:YTMULyricCueFontSize() weight:UIFontWeightRegular];
         self.bgLabel.textColor = YTMULyricInk(0.45, 0.50, self.contentView);
         self.bgLabel.layer.shadowColor = YTMULyricShadow(self.contentView).CGColor;
@@ -1235,6 +1240,7 @@ static BOOL YTMUTextReadsRightToLeft(NSString *text) {
         // the backing vocal light up on its own timings instead of the lead's.
         self.bgWipeLabel = [[UILabel alloc] init];
         self.bgWipeLabel.numberOfLines = 0;
+        self.bgWipeLabel.lineBreakMode = NSLineBreakByWordWrapping;
         self.bgWipeLabel.font = [UIFont systemFontOfSize:YTMULyricCueFontSize() weight:UIFontWeightRegular];
         self.bgWipeLabel.textColor = YTMULyricInk(0.78, 0.72, self.contentView);
         self.bgWipeLabel.layer.shadowColor = YTMULyricShadow(self.contentView).CGColor;
@@ -1264,6 +1270,7 @@ static BOOL YTMUTextReadsRightToLeft(NSString *text) {
 
         self.romanLabel = [[UILabel alloc] init];
         self.romanLabel.numberOfLines = 0;
+        self.romanLabel.lineBreakMode = NSLineBreakByWordWrapping;
         self.romanLabel.font = [UIFont systemFontOfSize:YTMULyricCueFontSize() weight:UIFontWeightRegular];
         self.romanLabel.textColor = YTMULyricInk(0.50, 0.55, self.contentView);
         self.romanLabel.layer.shadowColor = YTMULyricShadow(self.contentView).CGColor;
@@ -1801,6 +1808,33 @@ static void YTMUBuildSweepRows(NSArray *parts, NSArray *rects, BOOL rtl, CGFloat
     [self ytmu_fadeHighlightTo:1.0 duration:duration];
 }
 
+// Arrival pop for line-synced rows. Scaling about the label centre
+// is only aligned for a single-line slot: on a wrapped two-line row
+// the enlarged copies shift against their layout slot and overlap
+// neighbours (2026-12-30 recording), so wrapped rows fade only --
+// final geometry identical to the non-highlight slot.
+- (void)ytmu_arrivalPop {
+    CGFloat lineH = self.lyricLabel.font.lineHeight;
+    BOOL wrapped = lineH > 0 &&
+        CGRectGetHeight(self.lyricLabel.bounds) > lineH * 1.5;
+    if (UIAccessibilityIsReduceMotionEnabled() || wrapped) {
+        [self ytmu_fadeHighlightTo:1.0 duration:0.0];
+        return;
+    }
+    self.lyricLabel.alpha = YTMUPopStartAlpha;
+    self.lyricLabel.transform =
+        CGAffineTransformMakeScale(YTMUStylePopScale(), YTMUStylePopScale());
+    self.wipeLabel.transform = self.lyricLabel.transform;
+    [UIView animateWithDuration:YTMUTransitionDuration delay:0
+        options:UIViewAnimationOptionCurveEaseOut
+        animations:^{
+            self.lyricLabel.alpha = 1.0;
+            self.lyricLabel.transform = CGAffineTransformIdentity;
+            self.wipeLabel.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    [self ytmu_beginHighlightArrivalWithDuration:YTMUHighlightFadeInDuration];
+}
+
 - (void)ytmu_setDistanceAlpha:(CGFloat)alpha {
     alpha = MIN(MAX(alpha, 0.0), 1.0);
     if (fabs(alpha - self.distanceAlpha) < 0.005) return;
@@ -1819,6 +1853,20 @@ static void YTMUBuildSweepRows(NSArray *parts, NSArray *rects, BOOL rtl, CGFloat
 
 - (void)layoutSubviews {
     [super layoutSubviews];
+    // Wrapped rows must measure at the real slot width: without
+    // preferredMaxLayoutWidth a two-line label can self-size as one
+    // truncated line (the 2026-12-30 … bug), and the dim/wipe copies
+    // then disagree about where the glyphs sit.
+    CGFloat wrapW = CGRectGetWidth(self.contentView.bounds)
+        - YTMULyricGutterLeading() - YTMULyricGutterTrailing();
+    if (wrapW > 0) {
+        for (UILabel *l in @[self.lyricLabel, self.wipeLabel,
+                              self.transLabel, self.bgLabel,
+                              self.bgWipeLabel, self.romanLabel]) {
+            if (fabs(l.preferredMaxLayoutWidth - wrapW) > 0.5)
+                l.preferredMaxLayoutWidth = wrapW;
+        }
+    }
     self.wipeMask.frame = self.wipeLabel.bounds;
     self.bgWipeMask.frame = self.bgWipeLabel.bounds;
     if (self.breakDotsActive) {
@@ -2473,6 +2521,41 @@ static NSMutableData *YTMUBuildTimingTable(NSArray *lyrics, NSUInteger *outCount
     return buf;
 }
 
+
+// Measured estimate so two-line rows don't scroll against a flat
+// 85pt guess. Estimate only -- AutoLayout still owns actual height.
+static CGFloat YTMUEstimatedRowHeight(NSArray *lyrics, NSInteger index, CGFloat tableWidth) {
+    if (index < 0 || index >= (NSInteger)lyrics.count) return 85.0;
+    NSDictionary *lyric = lyrics[index];
+    if (YTMUIsInstrumentalLyric(lyric)) return 85.0;
+    CGFloat w = MAX(80.0, tableWidth - YTMULyricGutterLeading()
+                                     - YTMULyricGutterTrailing());
+    NSString *display = ([lyric[@"wordSynced"] boolValue] &&
+                         [(NSArray *)lyric[@"parts"] count] > 0)
+        ? YTMUWBWDisplayText(lyric, NULL)
+        : YTMUNormalizedLyricText(lyric[@"text"]);
+    UIFont *font = [UIFont boldSystemFontOfSize:YTMULyricMainFontSize()];
+    CGFloat h = YTMUSingerPadTop + YTMURowPadTop
+        + YTMUVisualLineCount(display, font, w) * font.lineHeight * YTMULineTighten
+        + YTMUSubRowPadGap * 2 + YTMURowPadGap + YTMURowPadBottom;
+    NSString *bg = YTMUSubRowText(lyric, @"bg");
+    if (bg.length)
+        h += YTMUVisualLineCount(bg, [UIFont systemFontOfSize:YTMULyricCueFontSize()], w)
+             * [UIFont systemFontOfSize:YTMULyricCueFontSize()].lineHeight;
+    NSString *roman = YTMULyricsShowRomanization()
+        ? YTMUSubRowText(lyric, @"romanization") : nil;
+    if (roman.length)
+        h += YTMUVisualLineCount(roman, [UIFont systemFontOfSize:YTMULyricCueFontSize()], w)
+             * [UIFont systemFontOfSize:YTMULyricCueFontSize()].lineHeight;
+    NSString *trans = lyric[@"translated"];
+    NSString *raw = [lyric[@"text"] isKindOfClass:[NSString class]] ? lyric[@"text"] : @"";
+    if (trans.length && ![trans isEqualToString:raw]) {
+        UIFont *tf = [UIFont systemFontOfSize:YTMULyricTransFontSize()
+                                       weight:UIFontWeightMedium];
+        h += YTMUVisualLineCount(trans, tf, w) * tf.lineHeight;
+    }
+    return ceil(h);
+}
 static void YTMUScrollTableToRow(UITableView *tv, NSInteger lyricsCount, NSInteger row, BOOL instant) {
     if (row < 0 || row >= lyricsCount || !tv) return;
     // Settle pending layout first so frame/insets are final before the
@@ -2959,6 +3042,14 @@ static CGFloat YTMUWipeProgressForLyricAtIndex(NSArray *lyrics, NSInteger index,
     if (endMs <= startMs) return 1.0;
     return (CGFloat)MIN(MAX((nowMs - startMs) / (endMs - startMs), 0.0), 1.0);
 }
+
+// One attributed copy of a lyric line, same attributes for dim and
+// bright so both wrap identically in every state.
+static NSAttributedString *YTMULyricAttributed(NSString *text, NSTextAlignment align, UIColor *color) {
+    return [[NSAttributedString alloc] initWithString:text ?: @""
+        attributes:YTMULyricTextAttributes(
+            [UIFont boldSystemFontOfSize:YTMULyricMainFontSize()], align, color)];
+}
 static void YTMUConfigureLyricCell(YTMULyricsCell *cell, NSArray *lyrics, NSInteger index, BOOL isActive, double currentTime, BOOL isSynced, UIView *refView, UITableView *tableView) {
     if (index < 0 || index >= lyrics.count) return;
 
@@ -3101,8 +3192,8 @@ static void YTMUConfigureLyricCell(YTMULyricsCell *cell, NSArray *lyrics, NSInte
     }
 
     if (!isSynced) {
-        cell.lyricLabel.attributedText = nil;
-        cell.lyricLabel.text = displayText;
+        cell.lyricLabel.attributedText = YTMULyricAttributed(displayText,
+            cell.ytmu_textAlign, YTMULyricInk(1.0, 1.0, refView));
         cell.lyricLabel.textColor = YTMULyricInk(1.0, 1.0, refView);
         cell.lyricLabel.layer.shadowColor = YTMULyricShadow(refView).CGColor;
         cell.lyricLabel.layer.shadowOffset = CGSizeMake(0, 2);
@@ -3120,11 +3211,12 @@ static void YTMUConfigureLyricCell(YTMULyricsCell *cell, NSArray *lyrics, NSInte
             // now, so a line arriving is a cross-fade between two copies instead
             // of an instant textColor swap. This branch used to be the reason a
             // line-synced song snapped rather than faded.
-            cell.lyricLabel.attributedText = nil;
-            cell.lyricLabel.text = displayText;
+            cell.lyricLabel.attributedText = YTMULyricAttributed(displayText,
+                cell.ytmu_textAlign,
+                YTMULyricInk(YTMUInactiveLyricAlpha(), YTMUInactiveLyricAlpha(), refView));
             cell.lyricLabel.textColor = YTMULyricInk(YTMUInactiveLyricAlpha(), YTMUInactiveLyricAlpha(), refView);
-            cell.wipeLabel.attributedText = nil;
-            cell.wipeLabel.text = displayText;
+            cell.wipeLabel.attributedText = YTMULyricAttributed(displayText,
+                cell.ytmu_textAlign, YTMULGLyricAccent(YTMUBgIsLight(refView)));
             cell.wipeLabel.textColor = YTMULGLyricAccent(YTMUBgIsLight(refView));
             [cell ytmu_showFullWipe];
             cell.lastColorKey = nil;
@@ -3138,8 +3230,9 @@ static void YTMUConfigureLyricCell(YTMULyricsCell *cell, NSArray *lyrics, NSInte
 
         cell.transLabel.textColor = YTMULyricInk(0.94, 0.94, refView);
     } else {
-        cell.lyricLabel.attributedText = nil;
-        cell.lyricLabel.text = displayText;
+        cell.lyricLabel.attributedText = YTMULyricAttributed(displayText,
+            cell.ytmu_textAlign,
+            YTMULyricInk(YTMUInactiveLyricAlpha(), YTMUInactiveLyricAlpha(), refView));
         cell.lyricLabel.textColor = YTMULyricInk(YTMUInactiveLyricAlpha(), YTMUInactiveLyricAlpha(), refView);
         cell.lyricLabel.layer.shadowOpacity = 0.32;
 
@@ -6566,19 +6659,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
             if (UIAccessibilityIsReduceMotionEnabled() || wordSynced) {
                 [newCell ytmu_fadeHighlightTo:1.0 duration:0.0];
             } else {
-                newCell.lyricLabel.alpha = YTMUPopStartAlpha;
-                newCell.lyricLabel.transform =
-                    CGAffineTransformMakeScale(YTMUStylePopScale(), YTMUStylePopScale());
-                newCell.wipeLabel.transform = newCell.lyricLabel.transform;
-                [UIView animateWithDuration:YTMUTransitionDuration delay:0
-                    options:UIViewAnimationOptionCurveEaseOut
-                    animations:^{
-                        newCell.lyricLabel.alpha = 1.0;
-                        newCell.lyricLabel.transform = CGAffineTransformIdentity;
-                        newCell.wipeLabel.transform = CGAffineTransformIdentity;
-                    } completion:nil];
-                [newCell ytmu_beginHighlightArrivalWithDuration:
-                    YTMUHighlightFadeInDuration];
+                [newCell ytmu_arrivalPop];
             }
         }
         if (newIndex >= 0 && newIndex < (NSInteger)self.lyrics.count &&
@@ -6636,6 +6717,11 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
 - (CGFloat)tableView:(UITableView *)tableView
 heightForRowAtIndexPath:(NSIndexPath *)indexPath {
     return UITableViewAutomaticDimension;
+}
+- (CGFloat)tableView:(UITableView *)tableView
+estimatedHeightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    return YTMUEstimatedRowHeight(self.lyrics, indexPath.row,
+                                  CGRectGetWidth(tableView.bounds));
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView
@@ -10383,15 +10469,7 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
                     // a fast song. The reveal IS the arrival here.
                     [newCell ytmu_fadeHighlightTo:1.0 duration:0.0];
                 } else {
-                    newCell.lyricLabel.alpha = YTMUPopStartAlpha;
-                    newCell.lyricLabel.transform = CGAffineTransformMakeScale(YTMUStylePopScale(), YTMUStylePopScale());
-                    newCell.wipeLabel.transform = newCell.lyricLabel.transform;
-                    [UIView animateWithDuration:YTMUTransitionDuration delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
-                        newCell.lyricLabel.alpha = 1.0;
-                        newCell.lyricLabel.transform = CGAffineTransformIdentity;
-                        newCell.wipeLabel.transform = CGAffineTransformIdentity;
-                    } completion:nil];
-                    [newCell ytmu_beginHighlightArrivalWithDuration:YTMUHighlightFadeInDuration];
+                    [newCell ytmu_arrivalPop];
                 }
             }
             // Starts the letter-by-letter reveal of the translation under the
@@ -10735,6 +10813,10 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
     return UITableViewAutomaticDimension;
+}
+- (CGFloat)tableView:(UITableView *)tableView estimatedHeightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    return YTMUEstimatedRowHeight(self.lyrics, indexPath.row,
+                                  CGRectGetWidth(tableView.bounds));
 }
 
 - (NSString *)normalizedLyricText:(NSString *)raw {
