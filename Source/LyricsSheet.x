@@ -4212,6 +4212,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
 @property (nonatomic, strong) UIButton *offsetValueButton;
 @property (nonatomic, strong) UIButton *offsetPlusButton;
 @property (nonatomic, strong) UIButton *tapticButton;
+@property (nonatomic, strong) UIButton *moreButton;
 @property (nonatomic, strong) UILabel *fpsLabel;
 @property (nonatomic, strong) NSArray *providerNames;
 @property (nonatomic, assign) NSInteger providerIndex;
@@ -4554,6 +4555,18 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     self.tapticButton = [self ytmu_bottomButtonWithImage:@"waveform"
         fallback:@"~" label:@"Taptic speaker"
         action:@selector(ytmu_tapticTapped:) pointSize:16];
+    // Infrequent controls (provider, retranslate, delay) live behind
+    // the ••• menu now (Chiu 2026-12-30): the utility pill keeps only
+    // the taptic toggle and this button. The old buttons stay alive
+    // hidden -- their handlers/state are reused by the menu actions.
+    self.moreButton = [self ytmu_bottomButtonWithImage:@"ellipsis"
+        fallback:@"•••" label:@"More lyric options"
+        action:@selector(ytmu_moreMenuTapped:) pointSize:16];
+    for (UIButton *b in @[self.providerPrevButton, self.providerButton,
+                          self.providerNextButton, self.retranslateButton,
+                          self.offsetMinusButton, self.offsetValueButton,
+                          self.offsetPlusButton])
+        b.hidden = YES;
 
     self.fpsLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     self.fpsLabel.font =
@@ -4673,7 +4686,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
                           self.providerButton, self.providerNextButton,
                           self.retranslateButton, self.offsetMinusButton,
                           self.offsetValueButton, self.offsetPlusButton,
-                          self.tapticButton]) {
+                          self.tapticButton, self.moreButton]) {
         if (![b.tintColor isEqual:ink]) b.tintColor = ink;
         if (![[b titleColorForState:UIControlStateNormal] isEqual:ink])
             [b setTitleColor:ink forState:UIControlStateNormal];
@@ -4822,39 +4835,20 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
                           CGRectMake(margin, timesY, 64, 16));
     YTMUSetFrameIfChanged(self.totalLabel,
                           CGRectMake(W - margin - 64, timesY, 64, 16));
-    // Utility row pill above the seek bar, budgeted against trackW
-    // with the taptic button reserved at the right edge. Provider
-    // section collapses entirely while its source is unknown.
+    // Utility pill above the seek bar: compact, right-aligned, only
+    // the frequent taptic toggle + the ••• menu (provider/retranslate/
+    // delay moved into the menu 2026-12-30).
     CGFloat utilH = 34, utilY = trackY - utilH - 14;
-    CGFloat ux = margin;
-    CGFloat uBtn = 32, uGap = 4, offsetW = 50;
-    BOOL showProvider = !self.providerButton.hidden;
-    CGFloat fixedW = uBtn * 3 + offsetW + uGap * 3;
-    if (showProvider) fixedW += uBtn * 2 + uGap;
-    CGFloat provW = showProvider
-        ? MIN(118., MAX(52., trackW - fixedW - uBtn - uGap)) : 0;
-    if (showProvider) {
-        YTMUSetFrameIfChanged(self.providerPrevButton,
-                              CGRectMake(ux, utilY, uBtn, utilH)); ux += uBtn;
-        YTMUSetFrameIfChanged(self.providerButton,
-                              CGRectMake(ux, utilY, provW, utilH)); ux += provW;
-        YTMUSetFrameIfChanged(self.providerNextButton,
-                              CGRectMake(ux, utilY, uBtn, utilH)); ux += uBtn + uGap;
-    }
-    YTMUSetFrameIfChanged(self.retranslateButton,
-                          CGRectMake(ux, utilY, uBtn, utilH)); ux += uBtn + uGap;
-    YTMUSetFrameIfChanged(self.offsetMinusButton,
-                          CGRectMake(ux, utilY, uBtn, utilH)); ux += uBtn;
-    YTMUSetFrameIfChanged(self.offsetValueButton,
-                          CGRectMake(ux, utilY, offsetW, utilH)); ux += offsetW;
-    YTMUSetFrameIfChanged(self.offsetPlusButton,
-                          CGRectMake(ux, utilY, uBtn, utilH));
+    CGFloat uBtn = 36, uGap = 4;
+    CGFloat utilW = uBtn * 2 + uGap + 12;
+    CGFloat ux = W - margin - utilW + 6;
     YTMUSetFrameIfChanged(self.tapticButton,
-                          CGRectMake(W - margin - uBtn, utilY, uBtn, utilH));
+                          CGRectMake(ux, utilY, uBtn, utilH)); ux += uBtn + uGap;
+    YTMUSetFrameIfChanged(self.moreButton,
+                          CGRectMake(ux, utilY, uBtn, utilH));
     [self ytmu_frameGlass:self.utilityGlass
-                    frame:CGRectMake(margin, utilY, trackW, utilH)
-                    below:showProvider ? self.providerPrevButton
-                                       : self.retranslateButton];
+                    frame:CGRectMake(W - margin - utilW, utilY, utilW, utilH)
+                    below:self.tapticButton];
     YTMUSetFrameIfChanged(self.progressTrack,
         CGRectMake(margin, trackY, trackW, kYTMUSeekTrackHeight));
     YTMUSetFrameIfChanged(self.seekHitView,
@@ -4996,7 +4990,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
                         self.providerButton, self.providerNextButton,
                         self.retranslateButton, self.offsetMinusButton,
                         self.offsetValueButton, self.offsetPlusButton,
-                        self.tapticButton, self.transportGlass,
+                        self.tapticButton, self.moreButton, self.transportGlass,
                         self.closeGlass, self.lyricGlass, self.queueGlass,
                         self.singGlass, self.utilityGlass, self.fpsLabel]) {
         if (v) [views addObject:v];
@@ -6109,12 +6103,11 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     // Lyrics already on screen from cache also read "Auto": the
     // cache path never runs a stream, so no source ever arrives and
     // the section used to vanish for the whole song.
-    BOOL show = name.length > 0 || self.providerNames.count > 0 ||
-                self.lyrics.count > 0;
-    if (self.providerButton.hidden == show) [self setNeedsLayout];
-    self.providerButton.hidden = !show;
-    self.providerPrevButton.hidden = !show;
-    self.providerNextButton.hidden = !show;
+    // Provider controls live in the ••• menu now; the pill buttons
+    // stay hidden and only carry title/enabled state for the menu.
+    self.providerButton.hidden = YES;
+    self.providerPrevButton.hidden = YES;
+    self.providerNextButton.hidden = YES;
     [self.providerButton setTitle:name.length ? name : @"Auto"
                          forState:UIControlStateNormal];
     BOOL has = self.providerNames.count > 1;
@@ -6277,6 +6270,91 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     if (YTMUTapticSpeakerIsActive()) YTMUTapticSpeakerStop();
     else YTMUTapticSpeakerPlay();
     [self ytmu_refreshTapticButton];
+}
+
+// ••• menu: provider change, delay, retranslate -- rebuilt fresh on
+// every open (provider list can never go stale), same pop pattern and
+// reentrancy guard as ytmu_providerMenuTapped:.
+- (void)ytmu_moreMenuTapped:(UIButton *)sender {
+    static BOOL s_moreMenuInFlight = NO;
+    if (s_moreMenuInFlight) return;
+    if (@available(iOS 14.0, *)) {
+        s_moreMenuInFlight = YES;
+        __weak typeof(self) weakSelf = self;
+        // Provider submenu, current marked.
+        NSMutableArray *provActions = [NSMutableArray array];
+        for (NSString *name in self.providerNames) {
+            UIAction *a = [UIAction actionWithTitle:name image:nil
+                identifier:nil handler:^(__kindof UIAction *action) {
+                    [weakSelf ytmu_applyProviderNamed:name];
+                }];
+            a.state = [name isEqualToString:self.lastProvider]
+                ? UIMenuElementStateOn : UIMenuElementStateOff;
+            [provActions addObject:a];
+        }
+        [provActions addObject:[UIAction actionWithTitle:@"Auto (reload)"
+            image:nil identifier:nil handler:^(__kindof UIAction *action) {
+                [weakSelf ytmu_forceReloadLyrics];
+            }]];
+        NSString *provName = self.lastProvider.length ? self.lastProvider
+            : (self.providerButton.currentTitle.length
+                   ? self.providerButton.currentTitle : @"Auto");
+        UIMenu *provMenu = [UIMenu menuWithTitle:
+            [NSString stringWithFormat:@"Provider: %@", provName]
+            image:[UIImage systemImageNamed:@"list.bullet"]
+            identifier:nil options:0 children:provActions];
+        // Delay submenu; keepsMenuPresented (iOS 16+) so repeated
+        // ±0.5s steps don't need reopening. Title shows the value at
+        // open time.
+        double offset = self.videoID.length
+            ? YTMULyricsManualOffsetForVideoID(self.videoID) : 0;
+        NSMutableArray *delayActions = [NSMutableArray array];
+        for (NSNumber *step in @[@-1, @1]) {
+            UIAction *a = [UIAction actionWithTitle:
+                step.integerValue < 0 ? @"Earlier  −0.5s" : @"Later  +0.5s"
+                image:nil identifier:nil
+                handler:^(__kindof UIAction *action) {
+                    UIButton *b = weakSelf.offsetMinusButton;
+                    b.tag = step.integerValue;
+                    [weakSelf ytmu_offsetStepTapped:b];
+                }];
+            if (@available(iOS 16.0, *))
+                a.attributes = UIMenuElementAttributesKeepsMenuPresented;
+            [delayActions addObject:a];
+        }
+        UIAction *reset = [UIAction actionWithTitle:@"Reset delay"
+            image:nil identifier:nil handler:^(__kindof UIAction *action) {
+                if (weakSelf.videoID.length) {
+                    YTMULyricsSetOffsetForVideoID(weakSelf.videoID, 0);
+                    [weakSelf ytmu_refreshOffsetLabel];
+                }
+            }];
+        if (@available(iOS 16.0, *))
+            reset.attributes = UIMenuElementAttributesKeepsMenuPresented;
+        [delayActions addObject:reset];
+        UIMenu *delayMenu = [UIMenu menuWithTitle:
+            [NSString stringWithFormat:@"Delay: %@",
+                fabs(offset) < 0.05 ? @"±0.0s"
+                    : [NSString stringWithFormat:@"%+.1fs", offset]]
+            image:[UIImage systemImageNamed:@"clock"]
+            identifier:nil options:0 children:delayActions];
+        UIAction *retranslate = [UIAction actionWithTitle:@"Retranslate"
+            image:[UIImage systemImageNamed:@"globe"] identifier:nil
+            handler:^(__kindof UIAction *action) {
+                [weakSelf ytmu_retranslateTapped:weakSelf.retranslateButton];
+            }];
+        if (s_retranslateRunning || self.isLoading || !self.videoID.length)
+            retranslate.attributes = UIMenuElementAttributesDisabled;
+        sender.menu = [UIMenu menuWithTitle:@"" children:
+            @[provMenu, delayMenu, retranslate]];
+        sender.showsMenuAsPrimaryAction = YES;
+        [sender removeTarget:self action:@selector(ytmu_moreMenuTapped:)
+            forControlEvents:UIControlEventTouchUpInside];
+        [sender sendActionsForControlEvents:UIControlEventTouchUpInside];
+        [sender addTarget:self action:@selector(ytmu_moreMenuTapped:)
+            forControlEvents:UIControlEventTouchUpInside];
+        s_moreMenuInFlight = NO;
+    }
 }
 
 - (void)ytmu_volumeChanged:(NSNotification *)notif {
