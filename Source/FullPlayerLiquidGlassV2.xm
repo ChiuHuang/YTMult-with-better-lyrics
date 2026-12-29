@@ -121,6 +121,36 @@ static BOOL YTMUMergedLyricsPresent(UIView *anchor){
     }
     return NO;
 }
+static UIView *YTMUMergedLyricsViewOn(UIView *anchor){
+    if(!anchor)return nil;
+    static Class mergedCls;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{mergedCls=NSClassFromString(@"YTMUMergedLyricsView");});
+    if(!mergedCls)return nil;
+    for(UIView *u=anchor;u;u=u.superview){
+        if([u isKindOfClass:mergedCls])return u;
+        for(UIView *s in u.subviews)
+            if([s isKindOfClass:mergedCls])return s;
+    }
+    return nil;
+}
+// Geometry-only off-screen test for the merged freeze: the morph
+// fades recorded native chrome (possibly an ancestor of the strip)
+// to alpha 0, so the alpha/hidden test below flips mid-morph, but
+// the player rect stays full-screen until a real minimize parks or
+// slides it away. Only geometry may break the freeze.
+static BOOL YTMUPlayerGeometryOffScreen(UIView *strip,UIView *host){
+    if(!strip.window)return YES;
+    CGRect r=[strip convertRect:strip.bounds toView:nil];
+    CGRect hit=CGRectIntersection(r,strip.window.bounds);
+    if(CGRectGetWidth(hit)<300||CGRectGetHeight(hit)<80)return YES;
+    if(host&&host!=strip){
+        CGRect hr=[host convertRect:host.bounds toView:nil];
+        CGRect hhit=CGRectIntersection(hr,strip.window.bounds);
+        if(CGRectGetHeight(hhit)<320)return YES;
+    }
+    return NO;
+}
 static BOOL IsButton(UIView*v){return [v isKindOfClass:UIButton.class]||[NSStringFromClass(v.class) containsString:@"Button"];}
 static NSString *YTMUTransportLabel(UIView*v){
     return [NSString stringWithFormat:@"%@ %@",v.accessibilityLabel?:@"",v.accessibilityIdentifier?:@""].lowercaseString;
@@ -608,6 +638,13 @@ static void YTMUTeardownPlayerChrome(UIViewController *vc) {
     // host (alpha .7, scale .96) AFTER disappearing -- by then that
     // host is the home container, so home faded/shrank under the
     // mini bar. No post-disappear animation on a shared host.
+    // A merged page still up at disappear (minimize delivered the
+    // callback this time) closes instantly so its detach restores
+    // the morph-hidden chrome; the layout geometry path covers
+    // the minimize that never delivers disappear.
+    UIView *merged=YTMUMergedLyricsViewOn(self.view);
+    if(merged&&[merged respondsToSelector:@selector(ytmu_closeAnimated:)])
+        ((void(*)(id,SEL,BOOL))objc_msgSend)(merged,@selector(ytmu_closeAnimated:),NO);
     YTMUTeardownPlayerChrome(self);
 }
 - (void)viewDidLayoutSubviews{%orig;if(!PlayerV2()||CGRectGetWidth(self.view.bounds)<300)return;YTMUSetBg(self.view,UIColor.clearColor);if(self.view.opaque)[self.view setOpaque:NO];
@@ -634,6 +671,24 @@ static void YTMUTeardownPlayerChrome(UIViewController *vc) {
     // it IS the background both states share, not a clone to swap.
     BOOL mergedUp=YTMUMergedLyricsPresent(fieldHost);
     if(mergedUp){
+        // Minimize with the merged page up: the freeze must not
+        // block teardown. This return used to sit before the
+        // on-screen test, so a swipe-down minimize (which does not
+        // reliably deliver disappear) never tore the field/footer
+        // down and never restored the chrome the morph hid --
+        // home kept the player backdrop/footer state and reopening
+        // could come back without header/time/controls. Geometry
+        // says the player is genuinely gone: close the merged page
+        // instantly (its detach restores native cover/title/artist
+        // and recorded header/time/controls/footer verbatim and
+        // clears the morph record), then tear our chrome down.
+        if(YTMUPlayerGeometryOffScreen(self.view,fieldHost)){
+            UIView *merged=YTMUMergedLyricsViewOn(fieldHost);
+            if(merged&&[merged respondsToSelector:@selector(ytmu_closeAnimated:)])
+                ((void(*)(id,SEL,BOOL))objc_msgSend)(merged,@selector(ytmu_closeAnimated:),NO);
+            YTMUTeardownPlayerChrome(self);
+            return;
+        }
         // Full freeze: no field frame/image/hidden/reorder writes
         // while the morph ramps the merged backdrop over the field.
         // An artwork publish landing mid-morph used to swap the

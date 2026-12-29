@@ -397,6 +397,11 @@ static BOOL YTMUMergedLyricsOnHost(UIView *host) {
         if ([s isKindOfClass:mergedCls]) return YES;
     return NO;
 }
+// Geometry-only variant of the on-screen test below (defined
+// further down, hence the forward declaration): the morph fades
+// recorded chrome alpha, which the alpha/hidden test reads, but a
+// real minimize is the only thing that shrinks the player rect.
+static BOOL YTMUPlayerGeometryOffScreen(UIView *strip, UIView *host);
 static void YTMUClearPlayerHost(UIView *root, NSInteger depth) {
     if (!root || depth > 7) return;
     static Class mergedCls;
@@ -447,6 +452,19 @@ static BOOL YTMUViewOnScreen(UIView *view, CGFloat minHeight) {
     CGRect hit = CGRectIntersection(r, view.window.bounds);
     return CGRectGetWidth(hit) >= 300.0 && CGRectGetHeight(hit) >= minHeight;
 }
+static BOOL YTMUPlayerGeometryOffScreen(UIView *strip, UIView *host) {
+    if (!strip.window) return YES;
+    CGRect r = [strip convertRect:strip.bounds toView:nil];
+    CGRect hit = CGRectIntersection(r, strip.window.bounds);
+    if (CGRectGetWidth(hit) < 300.0 || CGRectGetHeight(hit) < 80.0)
+        return YES;
+    if (host && host != strip) {
+        CGRect hr = [host convertRect:host.bounds toView:nil];
+        CGRect hhit = CGRectIntersection(hr, strip.window.bounds);
+        if (CGRectGetHeight(hhit) < 320.0) return YES;
+    }
+    return NO;
+}
 static UIView *YTMUPlayerHost(UIViewController *vc) {
     UIView *host = vc.view;
     @try {
@@ -496,8 +514,18 @@ static UIView *YTMUPlayerHost(UIViewController *vc) {
     // on-screen test below reads ancestor alpha, and the morph fades
     // recorded native chrome to 0 -- that used to flip this pass into
     // YTMURemoveTheme mid-morph (background step/flash at ~2.2s and
-    // on close), then repaint when the alpha crossed back.
-    if (YTMUMergedLyricsOnHost(host)) return;
+    // on close), then repaint when the alpha crossed back. But the
+    // freeze must not block minimize teardown: geometry off-screen
+    // means the player really left, so take the stack down instead
+    // of leaving the artwork backdrop painted over home.
+    if (YTMUMergedLyricsOnHost(host)) {
+        if (YTMUPlayerGeometryOffScreen(self.view, host)) {
+            YTMURemoveTheme(host);
+            if (YTMUPaintedHost && YTMUPaintedHost != host)
+                YTMURemoveTheme(YTMUPaintedHost);
+        }
+        return;
+    }
     // Only while the player is genuinely presented: the strip on screen
     // AND the host a full player surface (not shrunk to the mini rect or
     // parked). Otherwise take the stack down instead of painting it over

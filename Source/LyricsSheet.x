@@ -5258,9 +5258,16 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
 - (void)willMoveToSuperview:(UIView *)newSuperview {
     [super willMoveToSuperview:newSuperview];
     if (!newSuperview && !self.closing) {
-        // Host hierarchy torn down under us (player dismissed): stop
-        // the tick/stream rather than leaking on the display link's
-        // retain of its target.
+        // Host hierarchy torn down under us (player dismissed /
+        // minimized out from under the merged page): restore
+        // exactly what the morph hid before anything else, or the
+        // recorded header/time/controls/footer and native
+        // cover/title/artist stay hidden/alpha-0 for the next
+        // player open and the morph record is orphaned on us.
+        // Then stop the tick/stream rather than leaking on the
+        // display link's retain of its target.
+        YTMURestoreNativeViewsForLyrics(self);
+        YTMURestoreHostChromeForLyrics(self);
         self.closing = YES;
         self.morphing = NO;
         if (g_mergedLyricsView == self) g_mergedLyricsView = nil;
