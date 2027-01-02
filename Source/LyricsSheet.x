@@ -3261,6 +3261,12 @@ static void YTMUConfigureLyricCell(YTMULyricsCell *cell, NSArray *lyrics, NSInte
         translated = YTMUConvertSimplifiedToTraditional(translated);
         rawText = YTMUTextHasKana(rawText) ? rawText : YTMUConvertSimplifiedToTraditional(rawText);
     }
+    // Per-song translate-off + same-language skip (Chiu 2027-01-03):
+    // Chinese lyrics on a Chinese target were paraphrase-rewritten by
+    // the translation pipeline. Originals only in both cases.
+    if (YTMUTranslateOffForSong(g_currentVideoID) ||
+        YTMULyricsTextSameLanguageAsTarget(rawText))
+        translated = nil;
     if (translated && translated.length > 0 && ![translated isEqualToString:rawText]) {
         cell.transLabel.text = translated;
         cell.transLabel.hidden = NO;
@@ -5709,7 +5715,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     self.streamVideoID = videoID;
     self.streamGotLyrics = NO;
     NSString *jwt = [YTMUTurnstileManager sharedManager].jwtToken;
-    BOOL streamTranslate = YTMULyricsStreamTranslateEnabled();
+    BOOL streamTranslate = YTMULyricsStreamTranslateEnabled() && !YTMUTranslateOffForSong(videoID);
     NSMutableString *url = [NSMutableString stringWithFormat:
         @"%@/api/lyrics/stream?v=%@&lang=%@%@&tstream=%d&loc=%@",
         YTMUApiBase(), YTMUUrlEncode(videoID),
@@ -5919,6 +5925,8 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
         NSString *rawText = [updated[@"text"] isKindOfClass:[NSString class]]
             ? updated[@"text"] : @"";
         if (((NSString *)text).length && ![text isEqualToString:rawText] &&
+            !YTMUTranslateOffForSong(videoID) &&
+            !YTMULyricsTextSameLanguageAsTarget(rawText) &&
             !YTMUIsInstrumentalLyric(updated)) {
             cell.transLabel.text = text;
             cell.transLabel.hidden = NO;
@@ -6431,6 +6439,19 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
                     : [NSString stringWithFormat:@"%+.1fs", offset]]
             image:[UIImage systemImageNamed:@"clock"]
             identifier:nil options:0 children:delayActions];
+        BOOL translateOff = YTMUTranslateOffForSong(self.videoID);
+        UIAction *translateToggle = [UIAction actionWithTitle:@"Translation for this song"
+            image:[UIImage systemImageNamed:@"character.bubble"] identifier:nil
+            handler:^(__kindof UIAction *action) {
+                if (!weakSelf.videoID.length) return;
+                BOOL nowOff = !YTMUTranslateOffForSong(weakSelf.videoID);
+                YTMUSetTranslateOffForSong(weakSelf.videoID, nowOff);
+                [weakSelf.tableView reloadData];
+                sendDebugLog([NSString stringWithFormat:
+                    @"[MUSIC] translation %@ for %@ (per-song)",
+                    nowOff ? @"OFF" : @"ON", weakSelf.videoID]);
+            }];
+        translateToggle.state = translateOff ? UIMenuElementStateOff : UIMenuElementStateOn;
         UIAction *retranslate = [UIAction actionWithTitle:@"Retranslate"
             image:[UIImage systemImageNamed:@"globe"] identifier:nil
             handler:^(__kindof UIAction *action) {
@@ -6439,7 +6460,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
         if (s_retranslateRunning || self.isLoading || !self.videoID.length)
             retranslate.attributes = UIMenuElementAttributesDisabled;
         sender.menu = [UIMenu menuWithTitle:@"" children:
-            @[provMenu, delayMenu, retranslate]];
+            @[provMenu, delayMenu, translateToggle, retranslate]];
         sender.showsMenuAsPrimaryAction = YES;
         [sender removeTarget:self action:@selector(ytmu_moreMenuTapped:)
             forControlEvents:UIControlEventTouchUpInside];

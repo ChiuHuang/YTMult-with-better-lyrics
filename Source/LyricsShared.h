@@ -521,6 +521,11 @@ void YTMUPrefetchProviderLyrics(NSArray *videoIDs, NSString *lang);
 double YTMUTypewriterCPS(void);
 void YTMUTypewriterCPSSet(double cps);
 BOOL YTMULyricsStreamTranslateEnabled(void);
+// Per-song translation off (Chiu 2027-01-03): persisted on phone by
+// videoId, only that song. Same-language lyrics are never translated.
+BOOL YTMUTranslateOffForSong(NSString *videoID);
+void YTMUSetTranslateOffForSong(NSString *videoID, BOOL off);
+BOOL YTMULyricsTextSameLanguageAsTarget(NSString *sample);
 // Live snapshot of the streaming path for the Debug settings page.
 NSDictionary *YTMUDebugStreamStatus(void);
 void YTMUAutoSyncIfDue(void);

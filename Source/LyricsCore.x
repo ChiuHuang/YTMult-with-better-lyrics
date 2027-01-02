@@ -275,6 +275,44 @@ void YTMUTypewriterCPSSet(double cps) {
 BOOL YTMULyricsStreamTranslateEnabled(void) {
     return YTMULyricsPreference(@"lyricsStreamTranslate", YES);
 }
+BOOL YTMUTranslateOffForSong(NSString *videoID) {
+    if (!videoID.length) return NO;
+    NSDictionary *settings = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"YTMUltimate"];
+    NSArray *off = settings[@"lyricsTranslateOffSongs"];
+    return [off isKindOfClass:[NSArray class]] && [off containsObject:videoID];
+}
+void YTMUSetTranslateOffForSong(NSString *videoID, BOOL off) {
+    if (!videoID.length) return;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSMutableDictionary *settings = [[ud dictionaryForKey:@"YTMUltimate"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSMutableArray *list = [settings[@"lyricsTranslateOffSongs"] isKindOfClass:[NSArray class]]
+        ? [settings[@"lyricsTranslateOffSongs"] mutableCopy] : [NSMutableArray array];
+    [list removeObject:videoID];
+    if (off) [list addObject:videoID];
+    if (list.count > 500) [list removeObjectsInRange:NSMakeRange(0, list.count - 500)];
+    settings[@"lyricsTranslateOffSongs"] = list;
+    [ud setObject:settings forKey:@"YTMUltimate"];
+}
+// Script-based same-language test: Han-majority with no kana/hangul is
+// Chinese; kana is Japanese; hangul is Korean; Latin-majority matches a
+// Latin target. Already-target lyrics must show originals, never a
+// paraphrase "translation" of themselves.
+BOOL YTMULyricsTextSameLanguageAsTarget(NSString *sample) {
+    if (sample.length < 8) return NO;
+    NSUInteger han=0,kana=0,hangul=0,latin=0;
+    for (NSUInteger i=0;i<sample.length;i++) {
+        unichar c=[sample characterAtIndex:i];
+        if (c>=0x4E00&&c<=0x9FFF) han++;
+        else if ((c>=0x3040&&c<=0x31FF)||(c>=0xFF66&&c<=0xFF9F)) kana++;
+        else if (c>=0xAC00&&c<=0xD7AF) hangul++;
+        else if ((c>='A'&&c<='Z')||(c>='a'&&c<='z')) latin++;
+    }
+    NSString *lang=YTMUTargetLang();
+    if ([lang hasPrefix:@"zh"]) return han>0 && kana==0 && hangul==0 && han>=latin;
+    if ([lang hasPrefix:@"ja"]) return kana>0;
+    if ([lang hasPrefix:@"ko"]) return hangul>0;
+    return latin>0 && han==0 && kana==0 && hangul==0;
+}
 
 // ---------------------------------------------------------------------------
 // Server remote config (GET /api/app/settings)

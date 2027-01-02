@@ -499,7 +499,7 @@ static const NSUInteger YTMU_TYPEWRITER_MAX_CONCURRENT = 2;
     // translation" setting expressed as a query param, so turning the setting off
     // no longer means taking a different route -- it means a different answer on
     // the same one.
-    BOOL streamTranslate = YTMULyricsStreamTranslateEnabled();
+    BOOL streamTranslate = YTMULyricsStreamTranslateEnabled() && !YTMUTranslateOffForSong(videoID);
     NSMutableString *url = [NSMutableString stringWithFormat:@"%@/api/lyrics/stream?v=%@&lang=%@%@&tstream=%d&loc=%@",
                             YTMUApiBase(), YTMUUrlEncode(videoID),
                             YTMUUrlEncode(YTMUTargetLang()), YTMUAutoZhParam(),
