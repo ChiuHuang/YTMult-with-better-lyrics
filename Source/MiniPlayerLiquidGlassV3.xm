@@ -308,8 +308,16 @@ static void YTMUMiniClampLabels(UIView *host){
     }
     CGFloat stackH = maxY - minY;
     CGFloat bandH = bottomLimit - topLimit;
-    CGFloat targetMinY = topLimit + MAX(0.0, (bandH - stackH) / 2.0);
-    CGFloat shift = targetMinY - minY;
+    // Anchor, do not recenter a stack that already fits: centering on
+    // every pass made the title visibly drop whenever the visible-label
+    // set changed (artist label arriving late shrank the measured stack
+    // and the recenter pushed the title down). Only move when the stack
+    // actually leaves the band, and then only enough to bring it back.
+    CGFloat shift = 0;
+    if (minY < topLimit) shift = topLimit - minY;
+    else if (maxY > bottomLimit)
+        shift = MAX(topLimit - minY, bottomLimit - maxY);
+    (void)stackH; (void)bandH;
     if (fabs(shift) > 0.5) {
         for (UILabel *l in visible) {
             // Convert host-space shift into the label's superview space
