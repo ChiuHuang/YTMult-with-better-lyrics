@@ -5721,7 +5721,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
         YTMUApiBase(), YTMUUrlEncode(videoID),
         YTMUUrlEncode(YTMUTargetLang()), YTMUAutoZhParam(),
         streamTranslate ? 1 : 0,
-        YTMUUrlEncode([[NSLocale preferredLanguages] firstObject] ?: @"en")];
+        YTMUUrlEncode(YTMUTargetLang())];
     if (force) [url appendString:@"&force=1"];
     if (jwt.length) [url appendFormat:@"&jwt=%@", YTMUUrlEncode(jwt)];
     sendDebugLog([NSString stringWithFormat:

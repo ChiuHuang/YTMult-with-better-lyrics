@@ -504,7 +504,7 @@ static const NSUInteger YTMU_TYPEWRITER_MAX_CONCURRENT = 2;
                             YTMUApiBase(), YTMUUrlEncode(videoID),
                             YTMUUrlEncode(YTMUTargetLang()), YTMUAutoZhParam(),
                             streamTranslate ? 1 : 0,
-                            YTMUUrlEncode([[NSLocale preferredLanguages] firstObject] ?: @"en")];
+                            YTMUUrlEncode(YTMUTargetLang())];
     if (force) [url appendString:@"&force=1"];
     if (jwt.length) [url appendFormat:@"&jwt=%@", YTMUUrlEncode(jwt)];
     sendDebugLog([NSString stringWithFormat:@"[MUSIC] Streaming %@ for %@",

@@ -584,7 +584,7 @@ void YTMULyricsCacheSave(NSString *videoID, NSArray *lyrics) {
         [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
         return;
     }
-    NSDictionary *dict = @{@"lyrics": lyrics, @"ts": @([[NSDate date] timeIntervalSince1970]), @"videoID": videoID, @"cv": @(YTMULyricsCacheFormatVersion()), @"pe": @(YTMULyricsCacheParserEpoch())};
+    NSDictionary *dict = @{@"lyrics": lyrics, @"ts": @([[NSDate date] timeIntervalSince1970]), @"videoID": videoID, @"cv": @(YTMULyricsCacheFormatVersion()), @"pe": @(YTMULyricsCacheParserEpoch()), @"lang": YTMUTargetLang()};
     NSData *data = [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil];
     if (data) [data writeToFile:path atomically:YES];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
@@ -652,6 +652,15 @@ NSArray *YTMULyricsCacheLoad(NSString *videoID) {
         // Same idea for the TEXT: an entry parsed by an older parser is readable
         // but wrong, and only a refetch fixes it. Missing `pe` counts as stale --
         // every file written before this gate existed is exactly the case.
+        // Wrong-language entries (2027-01-03: zh lyrics cached with an
+        // English translation because loc= sent the device language)
+        // must never serve again. Missing lang = written before this
+        // gate = suspect, drop it.
+        NSString *cachedLang = dict[@"lang"];
+        if (![cachedLang isEqualToString:YTMUTargetLang()]) {
+            [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+            return nil;
+        }
         NSInteger pe = [dict[@"pe"] integerValue];
         if (pe != YTMULyricsCacheParserEpoch()) {
             [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
