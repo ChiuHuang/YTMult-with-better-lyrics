@@ -680,7 +680,6 @@ static UIImage *YTMUTierIcon(NSString *tier, CGFloat size) {
     NSString *videoID = g_currentVideoID;
     if (!videoID) return;
 
-    [self ytmu_refreshProviderNamesForVideo:videoID];
     if (g_lyricsCache[videoID]) {
         NSString *translatedText = g_lyricsCache[videoID];
         descriptionLabel.text = translatedText;
@@ -3555,9 +3554,13 @@ static void YTMUMergedSingCycleMode(void) {
         if (YTMUSingServerModeEnabled()) {
             // Deduped + cache-aware inside; state shows on the badge.
             YTMUSingServerPrepare(nil, nil);
-        } else if (!YTMUSingRenderActive()) {
+        } else {
+            // This iPhone: setSelectedMode already tried the render
+            // tap; only fall back to prepared audio when no tap
+            // could attach to the current item.
             [mgr loadModelIfAvailableWithCompletion:nil];
-            if (!YTMUSingStreamIsActive()) YTMUSingStreamSetActive(YES);
+            if (mgr.hasModelOnDisk && !YTMUSingRenderActive() && !YTMUSingRenderAttachCurrent() && !YTMUSingStreamIsActive())
+                YTMUSingStreamSetActive(YES);
         }
     }
     sendDebugLog([NSString stringWithFormat:@"[MUSIC] merged Sing mode=%ld server=%d",
@@ -3603,6 +3606,14 @@ static void YTMURefreshMergedSingButton(UIButton *button, UIView *refView) {
             else if (![state isEqualToString:@"ready"]) badgeText = @"準備中";
             button.accessibilityLabel = [NSString stringWithFormat:@"Sing: %@ (%@)",
                 instrumental ? @"Instrumental" : @"Vocals", state];
+        } else if (stem && !YTMUSingServerModeEnabled()
+                   && ![YTMUVocalSeparationManager sharedInstance].isModelReady) {
+            // This iPhone without the model cannot separate yet;
+            // say so instead of showing 伴奏/人聲 over dry audio.
+            // The download row lives in Sing settings.
+            badgeText = @"需模型";
+            button.accessibilityLabel = [NSString stringWithFormat:@"Sing: %@ (model needed)",
+                instrumental ? @"Instrumental" : @"Vocals"];
         }
         if (![badge.text isEqualToString:badgeText]) badge.text = badgeText;
         if (![badge.textColor isEqual:accent]) badge.textColor = accent;
@@ -3625,22 +3636,21 @@ static void YTMURefreshMergedSingButton(UIButton *button, UIView *refView) {
 
 
 // ---- Sing mode menu restyle (player page) ----
-// The menu itself lives in VocalSeparation.x (YTMUVocalSeparationBar,
-// Debug-gated): a solid lime-green selected pill (0.66,0.90,0.20)
-// whose panel is anchored at the title row and grows down over the
-// seek bar and total-time label (build 547 video). That file is
-// outside this change's scope, so the bar is restyled from here:
+// The menu itself lives in VocalSeparation.x (YTMUVocalSeparationBar):
+// a solid lime-green selected pill (0.66,0.90,0.20) whose panel is
+// anchored at the title row and grows down over the seek bar and
+// total-time label (build 547 video). The bar is restyled from here:
 // song-glass selected pill with white ink, and the expanded panel
 // shifted up clear of the seek row. Restyle runs after the bar's own
 // refreshSelection/layout, is value-changed-only, and never touches
-// the mode logic or the Debug gate.
+// the mode logic.
 @interface YTMUVocalSeparationBar : UIView
 @property (nonatomic, assign, getter=isExpanded) BOOL expanded;
 - (void)layoutForPlayerSize:(CGSize)size;
 - (void)refreshSelection;
 @end
 static void YTMURestyleSingMenu(UIView *bar) {
-    if (!bar || !YTMUSingUnlocked()) return;
+    if (!bar) return;
     UIColor *accent = YTMUChromeAccent(0.30, bar);
     UIColor *selectedFill = YTMUSongGlassFill(0.42);
     UIColor *ink = YTMULyricInk(0.96, 0.96, bar);
@@ -4582,8 +4592,8 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
                                                   label:@"Up next"
                                                  action:@selector(ytmu_queueTapped:)
                                               pointSize:20];
-    // Sing, centre of the bottom row, Debug-gated like every Sing
-    // surface; layout re-checks the unlock each pass.
+    // Sing, centre of the bottom row, always visible; processing
+    // (This iPhone / Server) is chosen in Sing settings.
     self.singButton = [self ytmu_bottomButtonWithImage:@"mic"
                                               fallback:@"Sing"
                                                  label:@"Sing: Normal"
@@ -4979,7 +4989,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     YTMUSetFrameIfChanged(self.queueButton,
         CGRectMake(341 * botScale - bottomRowH / 2.0, botY,
                    bottomRowH, bottomRowH));
-    YTMUSetHiddenIfChanged(self.singButton, !YTMUSingUnlocked());
+    YTMUSetHiddenIfChanged(self.singButton, NO);
     YTMUSetFrameIfChanged(self.singButton,
         CGRectMake((W - bottomRowH) / 2.0, botY, bottomRowH, bottomRowH));
     UILabel *singBadge = [self.singButton viewWithTag:kYTMUMergedSingBadgeTag];
@@ -5702,6 +5712,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     [self ytmu_refreshOffsetLabel];
     [self ytmu_requestArtworkOnce:videoID];
     [self ytmu_updateMetadata];
+    [self ytmu_refreshProviderNamesForVideo:videoID];
     if (g_lyricsCache[videoID]) {
         self.statusText = @"";
         self.isLoading = NO;
@@ -6406,6 +6417,81 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
     [self ytmu_refreshTapticButton];
 }
 
+// Debug report for the ••• menu's "Copy debug data" (Chiu 2027-01-03):
+// one paste-able snapshot of every Sing/haptics/lyrics state accessor, so
+// a bug report carries the actual mode/source/cache state instead of a
+// description of it. Read-only: touches no mode, cache, or preference.
+#ifndef TWEAK_VERSION
+#define TWEAK_VERSION unknown
+#endif
+#ifndef TWEAK_BUILD
+#define TWEAK_BUILD 0
+#endif
+#ifndef YTMU_DBG_STR
+#define YTMU_DBG_STR_(x) #x
+#define YTMU_DBG_STR(x) YTMU_DBG_STR_(x)
+#endif
+- (NSString *)ytmu_debugReportText {
+    NSString *vid = self.videoID.length ? self.videoID : g_currentVideoID;
+    YTMUVocalSeparationManager *mgr = [YTMUVocalSeparationManager sharedInstance];
+    YTMUVocalSeparationMode mode = mgr.selectedMode;
+    NSString *modeName = mode == YTMUVocalSeparationModeBackgroundOnly
+        ? @"instrumental (background only)"
+        : mode == YTMUVocalSeparationModeVocalOnly
+        ? @"vocals only" : @"normal";
+    BOOL singServer = YTMUSingServerModeEnabled();
+    BOOL hapticsServer = YTMUMusicHapticsServerModeEnabled();
+    // Same defaults + all-off fallback as the spectral split in
+    // MusicHaptics.x, so the report says what the motor actually hears.
+    BOOL srcBass = YTMULyricsPreference(@"hapticsSourceBass", YES);
+    BOOL srcDrums = YTMULyricsPreference(@"hapticsSourceDrums", YES);
+    BOOL srcPiano = YTMULyricsPreference(@"hapticsSourcePiano", NO);
+    BOOL srcFallback = !srcBass && !srcDrums && !srcPiano;
+    NSArray *providers = self.providerNames.count ? self.providerNames
+        : YTMUProviderNamesForVideo(vid);
+    NSMutableString *r = [NSMutableString string];
+    [r appendFormat:@"=== YTMUlt debug data %@ ===\n", [NSDate date]];
+    [r appendFormat:@"build: %@.%@ (%@)\n",
+        @YTMU_DBG_STR(TWEAK_VERSION), @YTMU_DBG_STR(TWEAK_BUILD),
+        @TWEAK_GIT_COMMIT];
+    [r appendFormat:@"videoId: %@ (view=%@ current=%@)\n",
+        vid ?: @"(none)", self.videoID ?: @"(none)",
+        g_currentVideoID ?: @"(none)"];
+    [r appendFormat:@"playbackTime: %.1f loading=%d\n",
+        g_currentPlaybackTime, self.isLoading];
+    [r appendFormat:@"sing mode: %@ (%ld) debugExtras=%d enabled=%d\n",
+        modeName, (long)mode, YTMUSingUnlocked(), mgr.isSingEnabled];
+    [r appendFormat:@"stem source: sing=%@ haptics=%@\n",
+        singServer ? @"server" : @"local (this iPhone)",
+        hapticsServer ? @"server" : @"local (this iPhone)"];
+    [r appendFormat:@"stems cached: %d (server stem active=%d)\n",
+        vid.length ? YTMUSingServerStemsCached(vid) : NO,
+        YTMUSingServerStemActive()];
+    [r appendFormat:@"local model: ready=%d loading=%d onDisk=%d\n",
+        mgr.isModelReady, mgr.isModelLoading, [mgr hasModelOnDisk]];
+    [r appendFormat:@"last sing state: %@ (for %@, busy=%d)\n",
+        YTMUSingServerState() ?: @"idle",
+        YTMUSingServerStateVideoID() ?: @"(none)", YTMUSingServerBusy()];
+    [r appendFormat:@"render tap: active=%d lead=%.3fs streamActive=%d\n",
+        YTMUSingRenderActive(), YTMUSingRenderLeadSeconds(),
+        YTMUSingStreamIsActive()];
+    [r appendFormat:@"haptics: musicHaptics=%d sources bass=%d drums=%d piano=%d%@ tapticActive=%d\n",
+        YTMULyricsPreference(@"musicHaptics", NO), srcBass, srcDrums,
+        srcPiano, srcFallback ? @" (all off -> bass+drums fallback)" : @"",
+        YTMUTapticSpeakerIsActive()];
+    [r appendFormat:@"translate off (this song): %d targetLang=%@\n",
+        vid.length ? YTMUTranslateOffForSong(vid) : NO,
+        YTMUTargetLang() ?: @"(none)"];
+    [r appendFormat:@"providers: %@\n",
+        providers.count ? [providers componentsJoinedByString:@", "]
+                        : @"(none)"];
+    [r appendFormat:@"provider current: %@\n",
+        self.lastProvider.length ? self.lastProvider : @"(auto/none)"];
+    [r appendFormat:@"delay offset: %+.1fs\n",
+        vid.length ? YTMULyricsManualOffsetForVideoID(vid) : 0];
+    return r;
+}
+
 // ••• menu: provider change, delay, retranslate -- rebuilt fresh on
 // every open (provider list can never go stale), same pop pattern and
 // reentrancy guard as ytmu_providerMenuTapped:.
@@ -6492,8 +6578,16 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
             }];
         if (s_retranslateRunning || self.isLoading || !self.videoID.length)
             retranslate.attributes = UIMenuElementAttributesDisabled;
+        UIAction *copyDebug = [UIAction actionWithTitle:@"Copy debug data"
+            image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil
+            handler:^(__kindof UIAction *action) {
+                NSString *report = [weakSelf ytmu_debugReportText];
+                [UIPasteboard generalPasteboard].string = report;
+                sendDebugLog([NSString stringWithFormat:
+                    @"[DEBUG] copy debug data\n%@", report]);
+            }];
         sender.menu = [UIMenu menuWithTitle:@"" children:
-            @[provMenu, delayMenu, translateToggle, retranslate]];
+            @[provMenu, delayMenu, translateToggle, retranslate, copyDebug]];
         sender.showsMenuAsPrimaryAction = YES;
         [sender removeTarget:self action:@selector(ytmu_moreMenuTapped:)
             forControlEvents:UIControlEventTouchUpInside];
@@ -6639,7 +6733,7 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
             YTMUIsMetadataJunkText(self.artistLabel.text))
             [self ytmu_updateMetadata];
         YTMURefreshMergedSingButton(self.singButton, self);
-        YTMUSetHiddenIfChanged(self.singButton, !YTMUSingUnlocked());
+        YTMUSetHiddenIfChanged(self.singButton, NO);
         YTMUSetHiddenIfChanged(self.singGlass, self.singButton.hidden);
         [self ytmu_refreshTapticButton];
         [self ytmu_refreshProviderLabel];
@@ -9423,7 +9517,7 @@ static BOOL YTMUIsMetadataJunkText(NSString *txt) {
             self.mergedQueueButton.hidden = NO;
             self.mergedLyricButton.frame = CGRectMake(margin, botY, bottomRowH, bottomRowH);
             self.mergedQueueButton.frame = CGRectMake(W - margin - bottomRowH, botY, bottomRowH, bottomRowH);
-            self.mergedSingButton.hidden = !YTMUSingUnlocked();
+            self.mergedSingButton.hidden = NO;
             self.mergedSingButton.frame = CGRectMake((W - bottomRowH) / 2.0, botY, bottomRowH, bottomRowH);
             UILabel *singBadge = [self.mergedSingButton viewWithTag:kYTMUMergedSingBadgeTag];
             if (singBadge)

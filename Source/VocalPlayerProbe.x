@@ -94,7 +94,7 @@ static BOOL YTMUSingServerTick(void) {
     NSInteger mode = sTestVid ? sTestMode : mgr.selectedMode;
     NSString *vid = g_currentVideoID;
     NSString *urlString = nil;
-    if (YTMUSingUnlocked() && YTMUSingServerModeEnabled()
+    if (YTMUSingServerModeEnabled()
         && mode != YTMUVocalSeparationModeNormal && vid.length == 11)
         urlString = YTMUSingServerStemURL(vid, mode);
     if (!urlString) {
@@ -323,12 +323,19 @@ void YTMUSingPlaybackTick(void) {
     YTMUSingRenderSetServerStandDown(YTMUSingServerModeEnabled());
     if (YTMUSingServerModeEnabled()) {
         if (sTestVid) sTestVid = nil;
+        // A local second-player stem must not keep playing (with the
+        // original muted) under the server stem.
+        if (sStem || sOriginal) YTMUReleaseStem();
         YTMUSingServerTick();
         return;
     }
     // Render-chain Sing owns playback while its tap is live; the
     // second-player paths below would double the stem.
     if (YTMUSingRenderActive()) {
+        // The tap can land after the fallback stem started (stem
+        // picked mid-song): hand over cleanly, unmuting the original
+        // the fallback muted, instead of stranding it muted.
+        if (sStem || sOriginal) YTMUReleaseStem();
         // Still give a server stem its stop/resume on the way out.
         YTMUSingServerTick();
         return;

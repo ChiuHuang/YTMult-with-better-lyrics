@@ -369,11 +369,12 @@ static NSString *YTMUDebugTrimmed(NSString *text, NSUInteger maxChars) {
             [activity startAnimating]; cell.accessoryView = activity;
         }
     } else {
-        // Sing is unfinished: its settings section and the player's mic bar
-        // stay hidden until this switch is on. The pref is read live.
-        cell.textLabel.text = @"Sing";
+        // Sing controls are always visible; this switch only adds
+        // the Debug extras below (test play, instrumental export).
+        cell.textLabel.text = @"Sing debug extras";
         cell.textLabel.textColor = [UIColor labelColor];
-        cell.detailTextLabel.text = nil;
+        cell.detailTextLabel.text = @"Test play + export. Sing itself is always on.";
+        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
         cell.imageView.image = [UIImage systemImageNamed:@"waveform.path.ecg"];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         UISwitch *sw = [[UISwitch alloc] init];
@@ -504,11 +505,8 @@ static NSString *YTMUDebugTrimmed(NSString *text, NSUInteger maxChars) {
         [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:3]
                      withRowAnimation:UITableViewRowAnimationNone];
     }
-    if ([key isEqualToString:@"singDebugVisible"] && !sender.isOn) {
-        // Turning the unfinished feature back off must also stop the
-        // separator: mode is the only thing the player path checks.
-        [YTMUVocalSeparationManager sharedInstance].selectedMode = YTMUVocalSeparationModeNormal;
-    }
+    // singDebugVisible only shows/hides the Debug extras rows now;
+    // it must not stop a stem the user picked from the mic.
     if ([key isEqualToString:@"singDebugVisible"]) [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:2] withRowAnimation:UITableViewRowAnimationNone];
 }
 

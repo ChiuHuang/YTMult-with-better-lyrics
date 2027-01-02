@@ -591,6 +591,13 @@ void YTMUCancelLyricsStream(id client);
 BOOL YTMUSingRenderActive(void);
 double YTMUSingRenderLeadSeconds(void);
 void YTMUSingRenderSetMode(NSInteger mode);
+// Attach the local MDX tap to the last app playback item seen, for a
+// stem picked (or This iPhone re-selected) mid-song, when no play /
+// replaceCurrentItem event is coming to attach it. Returns YES when a
+// tap is live or attach was initiated on a candidate item; NO in
+// Server mode, in Normal mode, or with no candidate, so callers can
+// fall back to the prepared-audio second-player path.
+BOOL YTMUSingRenderAttachCurrent(void);
 BOOL YTMUInterfaceIsLight(UIView *v);
 
 #ifdef __cplusplus

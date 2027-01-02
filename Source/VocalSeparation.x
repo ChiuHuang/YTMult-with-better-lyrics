@@ -14,9 +14,11 @@
 static NSString *const YTMUVocalSeparationModelDidChange = @"YTMUVocalSeparationModelDidChange";
 static NSString *const YTMUVocalSeparationModeDidChange = @"YTMUVocalSeparationModeDidChange";
 
-// Sing is unfinished. Keep the whole feature dark until it is unlocked from
-// Debug > Actions > "Show Sing (unfinished)"; the pref is read live so the
-// switch takes effect without a respring.
+// Sing itself is a normal, always-visible feature: the settings
+// section, the merged mic and the player mic bar show without any
+// unlock, and This iPhone / Server processing is selectable there.
+// This pref now gates only the Debug extras (test play, instrumental
+// export, probe logging) behind Debug > Actions > "Sing".
 BOOL YTMUSingUnlocked(void) {
     NSDictionary *d = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"YTMUltimate"];
     return [d[@"singDebugVisible"] boolValue];
@@ -66,20 +68,27 @@ BOOL YTMUSingUnlocked(void) {
     // Render-chain Sing takes the mode directly; the download-and-mute
     // preparation below is only the fallback for when no tap is live.
     YTMUSingRenderSetMode(nextMode);
-    if (changed && nextMode != YTMUVocalSeparationModeNormal && YTMUSingUnlocked() && !YTMUSingRenderActive() && !YTMUSingServerModeEnabled() && !YTMUSingStreamIsActive())
-        YTMUSingStreamSetActive(YES);
+    if (changed && nextMode != YTMUVocalSeparationModeNormal && !YTMUSingServerModeEnabled()) {
+        // This iPhone: the render tap is the primary path. A stem
+        // picked mid-song gets no play/replace event to attach it, so
+        // attach to the current item here; the prepared-audio second
+        // player is only the fallback when there is no candidate.
+        [self loadModelIfAvailableWithCompletion:nil];
+        if (self.hasModelOnDisk && !YTMUSingRenderActive() && !YTMUSingRenderAttachCurrent() && !YTMUSingStreamIsActive())
+            YTMUSingStreamSetActive(YES);
+    }
     // Server mode: picking a stem is the prepare trigger, whichever
     // surface picked it (mic cycle, bar, settings toggle). Cached stems
     // return ready instantly; otherwise upload/poll starts now and the
     // state is visible in settings and on the mic badge.
-    if (changed && nextMode != YTMUVocalSeparationModeNormal && YTMUSingUnlocked() && YTMUSingServerModeEnabled())
+    if (changed && nextMode != YTMUVocalSeparationModeNormal && YTMUSingServerModeEnabled())
         YTMUSingServerPrepare(nil, nil);
     if (changed) YTMUSingPlaybackTick();
     if (changed) [[NSNotificationCenter defaultCenter] postNotificationName:YTMUVocalSeparationModeDidChange object:self];
 }
 
 - (BOOL)isSingEnabled {
-    return YTMUSingUnlocked() && self.isModelReady && self.selectedMode != YTMUVocalSeparationModeNormal;
+    return self.isModelReady && self.selectedMode != YTMUVocalSeparationModeNormal;
 }
 
 - (NSString *)modelDirectoryPath {
@@ -177,6 +186,11 @@ BOOL YTMUSingUnlocked(void) {
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             [[NSNotificationCenter defaultCenter] postNotificationName:YTMUVocalSeparationModelDidChange object:self];
+            // A stem picked before the model was ready (or a model
+            // just downloaded in settings) attaches its tap now.
+            if (ready && self.selectedMode != YTMUVocalSeparationModeNormal &&
+                !YTMUSingServerModeEnabled())
+                YTMUSingRenderAttachCurrent();
             for (void (^callback)(BOOL, NSError *) in completions) callback(ready, error);
         });
     });
@@ -357,12 +371,6 @@ static char kYTMUVocalSeparationBarKey;
 - (void)layoutSubviews {
     %orig;
     YTMUVocalSeparationBar *bar = objc_getAssociatedObject(self, &kYTMUVocalSeparationBarKey);
-    if (!YTMUSingUnlocked()) {
-        // No unfinished control on a normal device; the bar stays allocated
-        // so unlocking from Debug can show it on the very next layout pass.
-        bar.hidden = YES;
-        return;
-    }
     if (!bar) {
         bar = [[YTMUVocalSeparationBar alloc] initWithFrame:CGRectZero];
         objc_setAssociatedObject(self, &kYTMUVocalSeparationBarKey, bar, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

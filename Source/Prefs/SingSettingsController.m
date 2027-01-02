@@ -65,23 +65,25 @@
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    // Sing is unfinished: empty section until unlocked from Debug.
     if (section == 0) return 10; // toggle + intensity + fallback + taptic speaker + taptic test + processing + server prepare
-    if (section == 1) return YTMUSingUnlocked() ? ([self singServerMode] ? 3 : 4) : 0; // sing toggle + processing + server prepare (+ model download)
+    // Sing is always visible (no Debug unlock): toggle + This
+    // iPhone|Server processing + server prepare, plus the model
+    // download row while This iPhone processing is selected.
+    if (section == 1) return [self singServerMode] ? 3 : 4;
     if (section == 2) return 4; // Now Playing, ISRC, System Haptics, Test Motor
     return 0;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (section == 0) return LOC(@"MUSIC_HAPTICS");
-    if (section == 1) return YTMUSingUnlocked() ? LOC(@"SING_SECTION_HEADER") : nil;
+    if (section == 1) return LOC(@"SING_SECTION_HEADER");
     if (section == 2) return @"Diagnostics & Test";
     return nil;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return LOC(@"MUSIC_HAPTICS_FOOTER");
-    if (section == 1) return YTMUSingUnlocked() ? LOC(@"SING_FOOTER") : nil;
+    if (section == 1) return LOC(@"SING_FOOTER");
     if (section == 2) return @"";
     return nil;
 }
@@ -457,8 +459,20 @@
     d[sing ? @"singProcessingServer" : @"musicHapticsProcessingServer"] = @(server);
     [defaults setObject:d forKey:@"YTMUltimate"];
     if (sing) {
-        if (server && [YTMUVocalSeparationManager sharedInstance].selectedMode != YTMUVocalSeparationModeNormal)
-            YTMUSingServerPrepare(nil, nil);
+        YTMUVocalSeparationManager *mgr = [YTMUVocalSeparationManager sharedInstance];
+        if (mgr.selectedMode != YTMUVocalSeparationModeNormal) {
+            if (server) {
+                YTMUSingServerPrepare(nil, nil);
+            } else {
+                // Back to This iPhone mid-song: no play/track event
+                // is coming, and the tap never attached while Server
+                // owned playback, so arm the local path now (model +
+                // render tap, prepared-audio fallback if no item).
+                [mgr loadModelIfAvailableWithCompletion:nil];
+                if (mgr.hasModelOnDisk && !YTMUSingRenderActive() && !YTMUSingRenderAttachCurrent() && !YTMUSingStreamIsActive())
+                    YTMUSingStreamSetActive(YES);
+            }
+        }
         YTMUSingPlaybackTick();
         [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:1]
                       withRowAnimation:UITableViewRowAnimationAutomatic];

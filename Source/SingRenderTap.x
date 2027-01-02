@@ -15,13 +15,18 @@
 // selected level. Everything else follows Vitrine: dry while the
 // lead fills or the model falls behind, flush on seek/track change,
 // the lead taken off the reported clock so lyrics match what is
-// heard, and no allocation or locking on the render thread.
+// heard, and no allocation or locking on the render thread. The tap
+// attaches only while a stem is selected and processing is This
+// iPhone, so Normal listening and Server mode never pay the delay
+// line; a stem picked mid-song attaches on demand
+// (YTMUSingRenderAttachCurrent) instead of waiting for the next
+// play / track change.
 //
 // The MDX window is 5.92 s (vs Vitrine's 2 s model), so the lead is
 // longer: windows hop a quarter window and overlap-add, and the read
 // position trails the write position by window-hop plus inference
-// margin. The tap attaches only while Sing is unlocked; locked, the
-// player item is never touched.
+// margin. Outside a locally-processed stem the player item is
+// never touched.
 #import <AVFoundation/AVFoundation.h>
 #import <MediaToolbox/MediaToolbox.h>
 #import <stdatomic.h>
@@ -115,6 +120,13 @@ static void YTMUSingWorkerMain(void) {
                 // Windows entirely behind the read position are useless.
                 if (sNextWindow + YTMUSingWindowFrames() < read)
                     sNextWindow = read;
+                // Normal mode on an already-tapped item: dry delay
+                // line only, no MDX work until a stem is picked again.
+                if (atomic_load(&sVocalGainMilli) >= 1000 &&
+                    atomic_load(&sInstGainMilli) >= 1000) {
+                    [NSThread sleepForTimeInterval:0.2];
+                    continue;
+                }
                 if (!mgr.isModelReady || !mgr.separator ||
                     write < sNextWindow + YTMUSingWindowFrames()) {
                     [NSThread sleepForTimeInterval:0.05];
@@ -313,30 +325,60 @@ static MTAudioProcessingTapRef YTMUSingCreateTap(void) {
 }
 
 static char kYTMUSingTapAttachedKey;
-static void YTMUSingAttachTap(AVPlayerItem *item) {
-    if (!item || !YTMUSingUnlocked() || YTMUSingServerModeEnabled()) return;
-    if (objc_getAssociatedObject(item, &kYTMUSingTapAttachedKey)) return;
+// Last app playback item seen, remembered even in Normal / Server
+// mode so switching to a locally-processed stem mid-song can attach
+// without waiting for a play / track-change event. Only our own
+// asset class is recorded, so the server-stem player (signed stem
+// URL or cached file) never overwrites it.
+static __weak AVPlayerItem *sLastAppItem;
+static BOOL YTMUSingAssetIsOurs(AVAsset *asset) {
+    if (!asset) return NO;
+    if ([asset isKindOfClass:AVURLAsset.class]) {
+        NSString *host = ((AVURLAsset *)asset).URL.host ?: @"";
+        return [host containsString:@"googlevideo"] || [host containsString:@"youtube"];
+    }
+    NSString *assetClass = NSStringFromClass(asset.class);
+    return [assetClass containsString:@"HAM"] || [assetClass containsString:@"YT"];
+}
+static BOOL YTMUSingAttachTap(AVPlayerItem *item) {
+    if (!item) return NO;
+    if (YTMUSingAssetIsOurs(item.asset)) sLastAppItem = item;
+    // Local stem only: Normal listening and Server mode keep the
+    // original item (and its clock) untouched. No model on disk
+    // either: a dry delay line would only add silence/latency, and
+    // the badge already says 需模型. Model-load completion retries
+    // the attach once the separator is ready.
+    YTMUVocalSeparationManager *mgr = [YTMUVocalSeparationManager sharedInstance];
+    if (YTMUSingServerModeEnabled() ||
+        mgr.selectedMode == YTMUVocalSeparationModeNormal ||
+        !(mgr.isModelReady || mgr.isModelLoading || mgr.hasModelOnDisk))
+        return NO;
+    if (objc_getAssociatedObject(item, &kYTMUSingTapAttachedKey)) return YES;
     // Only the app's own playback item: our server-stem player and any
     // other AVPlayer in the process keep their audio untouched.
     AVAsset *asset = item.asset;
-    NSString *assetClass = NSStringFromClass(asset.class);
-    BOOL ours = [assetClass containsString:@"HAM"] || [assetClass containsString:@"YT"];
-    if ([asset isKindOfClass:AVURLAsset.class]) {
-        NSString *host = ((AVURLAsset *)asset).URL.host ?: @"";
-        ours = [host containsString:@"googlevideo"] || [host containsString:@"youtube"];
-    }
-    if (!ours) {
+    if (!YTMUSingAssetIsOurs(asset)) {
         YTMUDebugDeviceNoteLog(@"sing", [NSString stringWithFormat:
-            @"Render tap skipped asset=%@", assetClass]);
-        return;
+            @"Render tap skipped asset=%@", NSStringFromClass(asset.class)]);
+        return NO;
     }
     objc_setAssociatedObject(item, &kYTMUSingTapAttachedKey, @YES,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [asset loadValuesAsynchronouslyForKeys:@[@"tracks"] completionHandler:^{
         NSArray<AVAssetTrack *> *tracks = [asset tracksWithMediaType:AVMediaTypeAudio];
-        if (!tracks.count) return;
+        if (!tracks.count) {
+            // Let a later play / attach-current retry instead of
+            // remembering a tap that never landed.
+            objc_setAssociatedObject(item, &kYTMUSingTapAttachedKey, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
         MTAudioProcessingTapRef tap = YTMUSingCreateTap();
-        if (!tap) return;
+        if (!tap) {
+            objc_setAssociatedObject(item, &kYTMUSingTapAttachedKey, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
         AVMutableAudioMix *mix = [AVMutableAudioMix audioMix];
         NSMutableArray *params = [NSMutableArray array];
         for (AVAssetTrack *track in tracks) {
@@ -352,6 +394,12 @@ static void YTMUSingAttachTap(AVPlayerItem *item) {
         });
         CFRelease(tap);
     }];
+    return YES;
+}
+
+BOOL YTMUSingRenderAttachCurrent(void) {
+    if (YTMUSingRenderActive()) return YES;
+    return YTMUSingAttachTap(sLastAppItem);
 }
 
 %hook AVPlayer
