@@ -1194,9 +1194,30 @@ static dispatch_queue_t YTMUTapticConvertQueue(void) {
                 float level = 0;
                 NSMutableArray *points = [NSMutableArray array];
                 double base = 0;
+                // Vitrine-style selectable sources (bass/drums/piano):
+                // spectral split of the exact audio being heard, so the
+                // motor envelope is sample-synced to playback. Bass =
+                // <120Hz, drums = broadband attack, piano = 300Hz-2kHz
+                // mid band. Persisted multi-select, default bass+drums.
+                NSDictionary *hprefs = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"YTMUltimate"];
+                BOOL srcBass = hprefs[@"hapticsSourceBass"] ? [hprefs[@"hapticsSourceBass"] boolValue] : YES;
+                BOOL srcDrums = hprefs[@"hapticsSourceDrums"] ? [hprefs[@"hapticsSourceDrums"] boolValue] : YES;
+                BOOL srcPiano = hprefs[@"hapticsSourcePiano"] ? [hprefs[@"hapticsSourcePiano"] boolValue] : NO;
+                if (!srcBass && !srcDrums && !srcPiano) srcBass = srcDrums = YES;
+                float lp120 = 0, lp300 = 0, lp2k = 0, dc = 0;
                 for (NSUInteger i=0; i<buf.frameLength; i+=960) {
                     NSUInteger n = MIN((NSUInteger)960, buf.frameLength-i);
-                    double sum = 0; for (NSUInteger j=0; j<n; ++j) sum += pcm[i+j]*pcm[i+j];
+                    double bassE = 0, drumE = 0, pianoE = 0;
+                    for (NSUInteger j=0; j<n; ++j) {
+                        float x = pcm[i+j];
+                        lp120 += .031f*(x-lp120);
+                        dc += .008f*(lp120-dc);
+                        lp300 += .077f*(x-lp300);
+                        lp2k += .41f*(x-lp2k);
+                        float bass = lp120-dc, attack = x-lp120, piano = lp2k-lp300;
+                        bassE += bass*bass; drumE += attack*attack; pianoE += piano*piano;
+                    }
+                    double sum = (srcBass ? 4.0*bassE : 0) + (srcDrums ? drumE : 0) + (srcPiano ? 2.0*pianoE : 0);
                     float target = (float)fmin(1., 2.5*sqrt(sum/n));
                     if (!i) level = target;
                     if (!points.count) {

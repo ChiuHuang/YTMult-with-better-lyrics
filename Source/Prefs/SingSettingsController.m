@@ -66,7 +66,7 @@
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     // Sing is unfinished: empty section until unlocked from Debug.
-    if (section == 0) return 7; // toggle + intensity + fallback + taptic speaker + taptic test + processing + server prepare
+    if (section == 0) return 10; // toggle + intensity + fallback + taptic speaker + taptic test + processing + server prepare
     if (section == 1) return YTMUSingUnlocked() ? ([self singServerMode] ? 3 : 4) : 0; // sing toggle + processing + server prepare (+ model download)
     if (section == 2) return 4; // Now Playing, ISRC, System Haptics, Test Motor
     return 0;
@@ -205,6 +205,25 @@
                 [activity startAnimating];
                 cell.accessoryView = activity;
             }
+            return cell;
+        }
+        if (indexPath.row >= 7) {
+            NSArray *names = @[@"Haptics: Bass", @"Haptics: Drums", @"Haptics: Piano"];
+            NSArray *keys = @[@"hapticsSourceBass", @"hapticsSourceDrums", @"hapticsSourcePiano"];
+            NSInteger i = indexPath.row - 7;
+            cell.textLabel.text = names[i];
+            cell.detailTextLabel.text = i == 2 ? @"Mid-band (piano) energy drives the motor"
+                : (i == 1 ? @"Drum onsets drive the motor" : @"Bass line drives the motor");
+            cell.detailTextLabel.numberOfLines = 0;
+            cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+            ABCSwitch *sw = [[NSClassFromString(@"ABCSwitch") alloc] init];
+            sw.onTintColor = [UIColor colorWithRed:30.0/255.0 green:150.0/255.0 blue:245.0/255.0 alpha:1.0];
+            sw.tag = i;
+            [sw addTarget:self action:@selector(toggleHapticsSourceSwitch:) forControlEvents:UIControlEventValueChanged];
+            id val = YTMUltimateDict[keys[i]];
+            sw.on = val ? [val boolValue] : (i < 2);
+            cell.accessoryView = sw;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
             return cell;
         }
     }
@@ -660,6 +679,14 @@
     }
 }
 
+- (void)toggleHapticsSourceSwitch:(UISwitch *)sender {
+    NSArray *keys = @[@"hapticsSourceBass", @"hapticsSourceDrums", @"hapticsSourcePiano"];
+    if (sender.tag < 0 || sender.tag >= 3) return;
+    NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:
+        [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"YTMUltimate"]];
+    d[keys[sender.tag]] = @(sender.isOn);
+    [[NSUserDefaults standardUserDefaults] setObject:d forKey:@"YTMUltimate"];
+}
 - (void)toggleTapticSwitch:(ABCSwitch *)sender {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:[defaults dictionaryForKey:@"YTMUltimate"]];
