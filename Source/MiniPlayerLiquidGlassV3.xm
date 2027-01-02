@@ -269,37 +269,62 @@ static void YTMUMiniClampLabels(UIView *host){
         [stack addObjectsFromArray:u.subviews];
     }
     if (!labels.count) return;
+    // Duplicate guard (2027-01-03 video): marquee hosts can carry two
+    // copies of the same title label stacked with a small offset; the
+    // full-player fix hid its duplicate, the mini bar never got one.
+    // Same text + overlapping rect in host coordinates = second copy:
+    // hidden AND alpha 0 (host unhides on marquee restart).
+    for (NSUInteger i = 0; i < labels.count; i++) {
+        UILabel *a = labels[i];
+        if (a.hidden || a.alpha == 0) continue;
+        CGRect ra = [a convertRect:a.bounds toView:host];
+        for (NSUInteger j = i + 1; j < labels.count; j++) {
+            UILabel *b = labels[j];
+            if (![a.text isEqualToString:b.text]) continue;
+            CGRect rb = [b convertRect:b.bounds toView:host];
+            if (CGRectIntersectsRect(CGRectInset(ra, -4, -4), rb)) {
+                if (!b.hidden) b.hidden = YES;
+                if (b.alpha != 0) b.alpha = 0;
+            }
+        }
+    }
+    NSMutableArray<UILabel *> *visible = [NSMutableArray array];
+    for (UILabel *l in labels) if (!l.hidden && l.alpha > 0) [visible addObject:l];
+    if (!visible.count) return;
     // Glass dish is inset 4pt, scrubber takes the bottom 2pt: keep text
-    // inside [6, height-8].
+    // inside [6, height-8]. Center the whole stack in that band instead
+    // of shifting up by a capped amount then shrinking label heights:
+    // the cap (minY-topLimit) left the artist line below the dish and
+    // the height shrink clipped its glyphs in half (2027-01-03 video,
+    // 盧廣仲 cut by the tab bar). Label heights are never touched.
     CGFloat topLimit = 6.0;
     CGFloat bottomLimit = CGRectGetHeight(host.bounds) - 8.0;
     if (bottomLimit <= topLimit) return;
     CGFloat minY = CGFLOAT_MAX, maxY = 0;
-    for (UILabel *l in labels) {
+    for (UILabel *l in visible) {
         CGRect inHost = [l convertRect:l.bounds toView:host];
         minY = MIN(minY, CGRectGetMinY(inHost));
         maxY = MAX(maxY, CGRectGetMaxY(inHost));
     }
-    CGFloat shift = 0;
-    if (maxY > bottomLimit) shift = MIN(maxY - bottomLimit, MAX(0.0, minY - topLimit));
-    if (shift > 0.5) {
-        for (UILabel *l in labels) {
+    CGFloat stackH = maxY - minY;
+    CGFloat bandH = bottomLimit - topLimit;
+    CGFloat targetMinY = topLimit + MAX(0.0, (bandH - stackH) / 2.0);
+    CGFloat shift = targetMinY - minY;
+    if (fabs(shift) > 0.5) {
+        for (UILabel *l in visible) {
+            // Convert host-space shift into the label's superview space
+            // (swipe pages may be scaled); 1:1 in practice, but do not
+            // assume it.
+            UIView *sup = l.superview;
+            CGFloat supShift = shift;
+            if (sup && sup != host) {
+                CGPoint p0 = [host convertPoint:CGPointZero toView:sup];
+                CGPoint p1 = [host convertPoint:CGPointMake(0, shift) toView:sup];
+                supShift = p1.y - p0.y;
+            }
             CGRect f = l.frame;
-            f.origin.y -= shift;
-            l.frame = f;
-        }
-        maxY -= shift;
-    }
-    // Stack still taller than the bar: shrink the lowest label(s) to fit
-    // rather than letting them run under the tab bar.
-    if (maxY > bottomLimit) {
-        for (UILabel *l in labels) {
-            CGRect inHost = [l convertRect:l.bounds toView:host];
-            if (CGRectGetMaxY(inHost) <= bottomLimit) continue;
-            CGFloat excess = CGRectGetMaxY(inHost) - bottomLimit;
-            CGRect f = l.frame;
-            f.size.height = MAX(12.0, CGRectGetHeight(f) - excess);
-            l.frame = f;
+            f.origin.y += supShift;
+            if (!CGRectEqualToRect(f, l.frame)) l.frame = f;
         }
     }
 }
