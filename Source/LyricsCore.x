@@ -92,6 +92,11 @@ NSArray *YTMUProviderLyricsForProvider(NSString *videoID, NSString *provider) {
 NSUInteger YTMUProviderLyricsCount(NSString *videoID) {
     return [g_providerLyricsRAM[videoID] count];
 }
+NSArray *YTMUProviderNamesForVideo(NSString *videoID) {
+    NSDictionary *byProvider = g_providerLyricsRAM[videoID];
+    if (![byProvider isKindOfClass:[NSDictionary class]]) return @[];
+    return [byProvider.allKeys sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+}
 
 void YTMUProviderLyricsDrop(NSString *videoID) {
     if (!videoID.length) return;

@@ -680,6 +680,7 @@ static UIImage *YTMUTierIcon(NSString *tier, CGFloat size) {
     NSString *videoID = g_currentVideoID;
     if (!videoID) return;
 
+    [self ytmu_refreshProviderNamesForVideo:videoID];
     if (g_lyricsCache[videoID]) {
         NSString *translatedText = g_lyricsCache[videoID];
         descriptionLabel.text = translatedText;
@@ -5652,6 +5653,38 @@ static __weak YTMUMergedLyricsView *g_mergedLyricsView = nil;
 
 #pragma mark - Fetch (same stream, same caches, no controller)
 
+- (void)ytmu_refreshProviderNamesForVideo:(NSString *)videoID {
+    // Cache-path songs never ran a stream, so providerNames stayed nil
+    // and the menu showed only Auto (Chiu 2027-01-03). RAM store first,
+    // else one-shot pdata fetch to fill names + lyrics.
+    NSArray *names = YTMUProviderNamesForVideo(videoID);
+    if (names.count) {
+        self.providerNames = names;
+        [self ytmu_refreshProviderLabel];
+        return;
+    }
+    NSString *urlStr = [NSString stringWithFormat:@"%@/api/lyrics/stream?v=%@&lang=%@&pdata=1",
+        YTMUApiBase(), YTMUUrlEncode(videoID), YTMUUrlEncode(YTMUTargetLang())];
+    __weak typeof(self) weakSelf = self;
+    [[[NSURLSession sharedSession] dataTaskWithURL:[NSURL URLWithString:urlStr]
+        completionHandler:^(NSData *data, NSURLResponse *res, NSError *err) {
+            if (err || !data.length) return;
+            NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            NSRange want = [text rangeOfString:@"data: "];
+            if (want.location == NSNotFound) return;
+            NSString *body = [[text substringFromIndex:want.location + want.length]
+                componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]].firstObject;
+            NSDictionary *json = [NSJSONSerialization JSONObjectWithData:
+                [body dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+            NSArray *entries = json[@"providers"];
+            if (![entries isKindOfClass:[NSArray class]] || !entries.count) return;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (![weakSelf.videoID isEqualToString:videoID]) return;
+                YTMUProviderLyricsStore(videoID, entries);
+                [weakSelf ytmu_applyProviderPayload:json];
+            });
+        }] resume];
+}
 - (void)ytmu_fetchLyricsForVideo:(NSString *)videoID {
     if (!videoID.length || self.closing) return;
     if (!g_lyricsCache) g_lyricsCache = [[NSMutableDictionary alloc] init];

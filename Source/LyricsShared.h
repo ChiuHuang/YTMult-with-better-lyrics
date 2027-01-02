@@ -414,6 +414,7 @@ void YTMUReleaseGlobalFetch(void);
 void YTMUProviderLyricsStore(NSString *videoID, NSArray *entries);
 NSArray *YTMUProviderLyricsForProvider(NSString *videoID, NSString *provider);
 NSUInteger YTMUProviderLyricsCount(NSString *videoID);
+NSArray *YTMUProviderNamesForVideo(NSString *videoID);
 void YTMUProviderLyricsDrop(NSString *videoID);
 BOOL YTMULyricsPreference(NSString *key, BOOL fallback);
 // Frame rate our per-frame work runs at (60/120; default 120). Read live, so
